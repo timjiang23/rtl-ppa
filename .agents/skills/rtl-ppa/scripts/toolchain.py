@@ -15,6 +15,7 @@ from pdk import download_checked, verify_sha256
 
 
 SNAPSHOT = "https://snapshot.debian.org/archive/debian/20261103T013555Z"
+LOCAL_PACKAGES = Path(__file__).resolve().parents[1] / "assets" / "toolchain" / "debian13-x86_64"
 OPENSTA_VERSION = "3.2.0"
 MIN_YOSYS_VERSION = (0, 66)
 MIN_ABC_BUILD = date(2026, 7, 9)
@@ -153,8 +154,15 @@ def install(out):
         native = staging / "native"
         native.mkdir(parents=True)
         for path, digest in PACKAGES.items():
-            local = Path(work) / Path(path).name
-            download_checked(f"{SNAPSHOT}/{path}", local, digest)
+            name = Path(path).name
+            if LOCAL_PACKAGES.is_dir():
+                local = LOCAL_PACKAGES / name
+                if not local.is_file():
+                    raise ValueError(f"missing bundled package {local}; update the complete GitHub checkout")
+                verify_sha256(local, digest)
+            else:
+                local = Path(work) / name
+                download_checked(f"{SNAPSHOT}/{path}", local, digest)
             subprocess.run(["dpkg-deb", "-x", str(local), str(native)], check=True)
 
         unpack_opensta(native / "usr" / "bin" / "sta")
