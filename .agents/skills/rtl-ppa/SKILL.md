@@ -1,6 +1,6 @@
 ---
 name: rtl-ppa
-description: 使用 Icarus Verilog（iverilog/vvp）做 Verilog/SystemVerilog RTL 仿真与回归，使用 SKY130 HD（sky130_fd_sc_hd）或 ASAP7 TT 标准单元库（默认 6-track RVT，可选 7.5-track、LVT、SLVT），选取 Liberty/PVT 和标准单元视图，使用 Yosys/ABC 做 ASIC 映射综合，使用 Yosys SAT 做 formal 形式验证、属性检查和 RTL 等价验证，使用 OpenSTA 做 SDC、setup/hold 和 SPEF 分析，并基于后端门级网表与 VCD 或 SAIF 估算平均功耗。跨项目准备 RTL 工具链与内置 SKY130A 和 ASAP7 资源。处理 ASIC 项目的单项任务或端到端 RTL 开发、面积/时序/功耗（PPA）优化与基线对比时使用。
+description: 在 Codex 中从 GitHub 仓库 timjiang23/rtl-ppa 获取完整 RTL/PPA 技能目录和 Debian 13 x86-64 工具链安装包。使用 Icarus Verilog 做 RTL 与门级仿真，使用 Yosys/ABC 做 ASIC 映射综合，使用 Yosys SAT 做形式验证和 RTL 等价检查，使用 OpenSTA 3.2.0 做 setup/hold、SPEF 及 VCD/SAIF 平均功耗分析。内置 ASAP7 TT（默认 6-track RVT，可选 7.5-track、LVT、SLVT）和 SKY130A HD 资源。处理 ASIC RTL 开发、回归、PPA 优化与基线对比时使用。
 ---
 
 # RTL 仿真、形式验证与 PPA
@@ -19,6 +19,10 @@ description: 使用 Icarus Verilog（iverilog/vvp）做 Verilog/SystemVerilog RT
 | `power` | 后端门级网表、Liberty、SDC、VCD 或 SAIF，建议提供 SPEF | `version.log`、`power.rpt`、`activity.rpt`、可选 `parasitics.rpt` |
 
 ## 跨项目准备环境
+
+在 Codex 中优先使用 [GitHub 仓库](https://github.com/timjiang23/rtl-ppa) 的完整检出。已打开该仓库时，在仓库根目录设置 `skill_dir="$PWD/.agents/skills/rtl-ppa"`。在其他项目中，确认尚未检出时用 `git clone https://github.com/timjiang23/rtl-ppa.git` 获取，已有独立检出时用 `git -C <检出目录> pull --ff-only` 更新，再将 `skill_dir` 指向其中的 `.agents/skills/rtl-ppa`。该私有仓库需要有读取权限的 GitHub 连接。当前会话只提供技能正文时，从完整检出定位脚本和资源。
+
+GitHub 检出包含 `assets/toolchain/debian13-x86_64/` 中固定的 Icarus 和 Yosys/ABC 软件包，以及内置 OpenSTA 3.2.0 和离线 PDK。检出完成后，`toolchain` 校验本地包的 SHA-256，再解包安装。使用未带本地软件包的技能副本时，`toolchain` 从固定的 Debian 快照下载同一组软件包。
 
 复用符合上述版本要求的项目工具和项目锁定的 PDK。缺少依赖时，可在 Debian 13 x86-64 以普通用户安装到共享目录。已有旧工具链时，选择新的工具链安装路径。以下 `eda_dir` 指共享目录。
 
