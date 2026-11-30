@@ -1,6 +1,6 @@
 interface:
   display_name: RTL 仿真、形式验证与 PPA
-  short_description: 用 Icarus Verilog、Yosys 和 OpenSTA 做 RTL 仿真、形式验证与 PPA 分析
+  short_description: 从 GitHub 准备工具链，做 RTL 仿真、形式验证与 PPA 分析
   default_prompt: 使用 $rtl-ppa 对 RTL 做仿真和形式验证，用默认的 ASAP7 6-track RVT TT 做综合，并用 OpenSTA
     3.2.0 做静态时序分析。给出后端网表和活动文件时，用同一版本评估平均功耗。
   icon_small: assets/icon.svg
