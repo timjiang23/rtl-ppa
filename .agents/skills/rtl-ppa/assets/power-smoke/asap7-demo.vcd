@@ -1,0 +1,261 @@
+$date
+    reproducible ASAP7 smoke trace
+$end
+$version
+	Icarus Verilog
+$end
+$timescale
+	1ps
+$end
+$scope module tb $end
+$scope module dut $end
+$var wire 1 ! a $end
+$var wire 1 " b $end
+$var wire 1 # clk $end
+$var wire 1 $ q $end
+$var wire 1 % _1_ $end
+$var wire 1 & _0_ $end
+$scope module _2_ $end
+$var wire 1 $ Y $end
+$var wire 1 ' _0_ $end
+$var wire 1 % A $end
+$upscope $end
+$scope module _3_ $end
+$var wire 1 ! A $end
+$var wire 1 " B $end
+$var wire 1 & Y $end
+$var wire 1 ( _0_ $end
+$var wire 1 ) _1_ $end
+$var wire 1 * _2_ $end
+$var wire 1 + _3_ $end
+$var wire 1 , _4_ $end
+$upscope $end
+$scope module _4_ $end
+$var wire 1 # CLK $end
+$var wire 1 & D $end
+$var wire 1 - IQNN $end
+$var wire 1 % QN $end
+$var wire 1 . _0_ $end
+$var reg 1 / IQN $end
+$upscope $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+$comment Show the parameter values. $end
+$dumpall
+$end
+#0
+$dumpvars
+x/
+1.
+x-
+0,
+0+
+0*
+1)
+1(
+x'
+0&
+x%
+x$
+0#
+0"
+0!
+$end
+#125
+0$
+0'
+0-
+1%
+1/
+1#
+#250
+0#
+#375
+1#
+#500
+0.
+1&
+1,
+1+
+0(
+1"
+0#
+#625
+1$
+1'
+1-
+0%
+0/
+1#
+#750
+1.
+0&
+0,
+0+
+0)
+1!
+0#
+#875
+0$
+0'
+0-
+1%
+1/
+1#
+#1000
+0.
+1&
+1,
+1*
+1(
+0"
+0#
+#1125
+1$
+1'
+1-
+0%
+0/
+1#
+#1250
+1.
+0&
+0,
+0*
+1)
+0!
+0#
+#1375
+0$
+0'
+0-
+1%
+1/
+1#
+#1500
+1.
+0&
+0,
+0(
+0*
+0)
+1"
+1!
+0#
+#1625
+1#
+#1750
+0.
+1&
+1,
+1+
+1)
+0!
+0#
+#1875
+1$
+1'
+1-
+0%
+0/
+1#
+#2000
+1*
+0+
+1(
+0)
+0"
+1!
+0#
+#2125
+1#
+#2250
+1+
+0(
+0*
+1)
+1"
+0!
+0#
+#2375
+1#
+#2500
+1.
+0&
+0,
+0+
+1(
+0"
+0#
+#2625
+0$
+0'
+0-
+1%
+1/
+1#
+#2750
+0.
+1&
+1,
+1+
+0(
+1"
+0#
+#2875
+1$
+1'
+1-
+0%
+0/
+1#
+#3000
+1*
+0+
+1(
+0)
+0"
+1!
+0#
+#3125
+1#
+#3250
+0#
+#3375
+1#
+#3500
+1.
+0&
+0,
+0*
+1)
+0!
+0#
+#3625
+0$
+0'
+0-
+1%
+1/
+1#
+#3750
+0.
+1&
+1,
+1+
+0(
+1"
+0#
+#3875
+1$
+1'
+1-
+0%
+0/
+1#
+#4000
+0#
+#4125
+1#
+#4135
