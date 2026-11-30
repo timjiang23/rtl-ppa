@@ -2,7 +2,7 @@
 
 ## 环境与库视图
 
-- `toolchain` 在 Debian 13 x86-64 下载并校验 Icarus Verilog 12.0、Yosys 0.66 和配套 ABC，再校验并解包内置的 OpenSTA 3.2.0。Yosys 和 ABC 的 Debian 包均固定为 `0.66-1`。ABC 报告 1.01，源码提交为 `5d51a5e420f5de493d07bf61109a977248c86ffb`，构建日期为 2026-07-09。需要 `curl`、`dpkg-deb` 和系统运行库。安装目录可跨项目共用。Icarus 12.0 要求安装路径不含空格和 shell 特殊字符。已有旧工具链时，使用新的安装目录并加载其中的 `activate.sh`。其他平台的 Yosys 和 ABC 可参考 [OSS CAD Suite](https://yosyshq.readthedocs.io/projects/yosys/en/stable/getting_started/installation.html)。
+- `toolchain` 在 Debian 13 x86-64 安装 Icarus Verilog 12.0、Yosys 0.66、配套 ABC 和 OpenSTA 3.2.0。在 GitHub 检出中从 `assets/toolchain/debian13-x86_64/` 读取固定的 Debian 包并校验 SHA-256，其余副本从 Debian 快照下载相同的包。OpenSTA 从内置资源校验并解包。Yosys 和 ABC 的 Debian 包均固定为 `0.66-1`。ABC 报告 1.01，源码提交为 `5d51a5e420f5de493d07bf61109a977248c86ffb`，构建日期为 2026-07-09。需要 `dpkg-deb` 和系统运行库，使用 Debian 下载时还需要 `curl`。安装目录可跨项目共用。Icarus 12.0 要求安装路径不含空格和 shell 特殊字符。已有旧工具链时，使用新的安装目录并加载其中的 `activate.sh`。其他平台的 Yosys 和 ABC 可参考 [OSS CAD Suite](https://yosyshq.readthedocs.io/projects/yosys/en/stable/getting_started/installation.html)。
 - `synth` 和 `formal` 从 PATH 选择 Yosys，并校验版本至少为 0.66，实际版本写入 `version.log`。综合从该安装中选取同目录的 `yosys-abc`，要求其构建日期至少为 2026-07-09，并记录在 `abc-version.log`。用同一套 Yosys 和 ABC 做基线和候选版的 PPA 对比。
 - `sta` 和 `power` 在 Debian 13 x86-64 默认使用内置 OpenSTA 3.2.0，其他平台从 PATH 查找 `sta` 或 `opensta`。两者均可通过 `--sta-bin` 指定 3.2.0 可执行文件，运行前校验确切版本并生成 `version.log`。项目自己的分析入口也使用 3.2.0。
 - `pdk --pdk sky130A` 离线展开随技能分发的 SkyWater HD 标准单元数据，来源为 open_pdks `0fe599b2afb6708d281543108caf8310912f54af`。包内有 TT `tt_025C_1v80`、SS `ss_100C_1v60`、FF `ff_n40C_1v95` Liberty，以及 `primitives.v` 和 `sky130_fd_sc_hd.v`，保留许可与来源。三组 PVT 用于可复现的基线，正式分析沿用项目批准的角。
