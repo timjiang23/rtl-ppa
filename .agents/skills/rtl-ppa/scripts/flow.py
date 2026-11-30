@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""Run RTL simulation, formal verification, and SKY130 or ASAP7 synthesis and STA."""
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+
+from asap7 import (
+    DEFAULT_TRACK as ASAP7_DEFAULT_TRACK,
+    TRACKS as ASAP7_TRACKS, VTS as ASAP7_VTS, install_asap7, opensta_liberty, tt_libs,
+)
+from pdk import install as install_pdk
+from toolchain import (
+    OPENSTA_VERSION, check_abc, check_opensta, check_yosys, install as install_toolchain,
+    supported_platform, unpack_opensta,
+)
+
+
+def input_file(value):
+    path = Path(value).expanduser().resolve()
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"file not found: {path}")
+    return path
+
+
+def module_name(value):
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+        raise argparse.ArgumentTypeError("expected a simple top module identifier")
+    return value
+
+
+def positive_int(value):
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
+
+
+def tool(*names):
+    for name in names:
+        executable = shutil.which(name)
+        if executable:
+            return executable
+    raise ValueError(f"tool not found: {' or '.join(names)}. Check PATH and tool environment.")
+
+
+def run(command, log, timeout, env=None):
+    with log.open("w", encoding="utf-8") as stream:
+        print(shlex.join(map(str, command)), file=stream, flush=True)
+        result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
+                                timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+    if result.returncode:
+        raise ValueError(f"tool exited with {result.returncode}; see {log}")
+    print(log)
+
+
+def require_output(path):
+    if not path.is_file() or not path.stat().st_size:
+        raise ValueError(f"expected nonempty output: {path}")
+
+
+def list_libs(args):
+    root = Path(args.pdk_root).expanduser() if args.pdk_root else None
+    if root is None:
+        raise ValueError("set PDK_ROOT or pass --pdk-root")
+    if args.pdk == "asap7":
+        libraries = tt_libs(root, args.vt, args.track)
+        for lib in libraries:
+            require_output(lib)
+            print(lib.resolve())
+        return
+
+    pdk = root if root.name == args.pdk else root / args.pdk
+    directory = pdk / "libs.ref" / "sky130_fd_sc_hd" / "lib"
+    candidates = sorted(
+        path.resolve() for path in directory.glob("sky130_fd_sc_hd__*.lib*")
+        if path.is_file() and path.name.endswith((".lib", ".lib.gz"))
+    )
+    if not candidates:
+        raise ValueError(f"no SKY130 HD Liberty files under {directory}; use an open_pdks tree or supply --lib to synth/sta")
+    for path in candidates:
+        print(path)
+
+
+def simulate(args, out):
+    executable = out / "sim.vvp"
+    compiler = [tool("iverilog"), "-g2012", "-Wall", "-s", args.top, "-o", executable]
+    runtime = [tool("vvp"), executable, *args.plusarg]
+    for directory in args.incdir:
+        compiler.extend(["-I", directory])
+    for define in args.define:
+        compiler.append(f"-D{define}")
+    for filelist in args.filelist:
+        compiler.extend(["-f", filelist])
+    run(compiler + args.sources, out / "compile.log", args.timeout)
+    require_output(executable)
+    log = out / "sim.log"
+    run(runtime, log, args.timeout)
+    if args.expect:
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            next(stream)
+            if not any(line.rstrip("\n") == args.expect for line in stream):
+                raise ValueError(f"testbench did not emit line {args.expect!r}; see {log}")
+
+
+def yosys_path(path):
+    value = str(path)
+    if any(char in value for char in '"\\\r\n;'):
+        raise ValueError(f"unsupported character in a Yosys script path: {value!r}")
+    return f'"{value}"'
+
+
+def yosys_read_verilog(args, *, formal=False):
+    for path in args.incdir:
+        if not re.fullmatch(r"[A-Za-z0-9_./+@-]+", str(path)):
+            raise ValueError(f"use a simple include path or a project Yosys script: {path!r}")
+    includes = " ".join(f"-I{path}" for path in args.incdir)
+    for define in args.define:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(=[A-Za-z0-9_+.=-]+)?", define):
+            raise ValueError(f"use a simple -D macro or an explicit project Yosys script: {define!r}")
+    defines = " ".join(f"-D{define}" for define in args.define)
+    sources = " ".join(map(yosys_path, args.sources))
+    flags = ["-sv"]
+    if formal:
+        flags.append("-formal")
+    flags.extend(part for part in (includes, defines, sources) if part)
+    return "read_verilog " + " ".join(flags)
+
+
+def synthesize(args, out):
+    yosys = Path(os.path.abspath(tool("yosys")))
+    check_yosys(yosys, args.timeout, log=out / "version.log")
+    abc = yosys.with_name("yosys-abc")
+    if not shutil.which(str(abc)):
+        abc = yosys.resolve().with_name("yosys-abc")
+    if not shutil.which(str(abc)):
+        raise ValueError(f"cannot find yosys-abc beside {yosys}. Load the updated toolchain's activate.sh.")
+    env = os.environ.copy()
+    env["PATH"] = f"{abc.parent}{os.pathsep}{env.get('PATH', '')}"
+    check_abc(abc, args.timeout, log=out / "abc-version.log", env=env)
+    libs = [yosys_path(path) for path in args.lib]
+    lib_options = " ".join(f"-liberty {lib}" for lib in libs)
+    script = out / "synth.ys"
+    area = out / "area.rpt"
+    netlist = out / "mapped.v"
+    json_netlist = out / "mapped.json"
+    delay = f" -D {args.abc_delay_ps}" if args.abc_delay_ps else ""
+    area_begin = "SKY130_FLOW_AREA_BEGIN"
+    area_end = "SKY130_FLOW_AREA_END"
+    script.write_text("\n".join([
+        *(f"read_liberty -lib {lib}" for lib in libs),
+        yosys_read_verilog(args),
+        f"hierarchy -check -top {args.top}",
+        f"synth -top {args.top} -flatten -noabc",
+        f"dfflibmap {lib_options}",
+        f"abc -exe yosys-abc {lib_options}{delay}",
+        "clean",
+        "delete t:$scopeinfo",
+        "check -assert",
+        "select -assert-none t:$*",
+        f"log {area_begin}",
+        f"stat {lib_options}",
+        f"log {area_end}",
+        f"write_verilog -noattr -noexpr {yosys_path(netlist)}",
+        f"write_json {yosys_path(json_netlist)}",
+        "",
+    ]), encoding="utf-8")
+    log = out / "synth.log"
+    run([yosys, "-s", script], log, args.timeout, env)
+    # Yosys versions differ in how tee handles quoted filenames.
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if line.strip() == area_begin:
+                break
+        else:
+            raise ValueError(f"missing area report in {log}")
+        report = []
+        for line in stream:
+            if line.strip() == area_end:
+                break
+            report.append(line)
+        else:
+            raise ValueError(f"incomplete area report in {log}")
+    area.write_text("".join(report).strip() + "\n", encoding="utf-8")
+    for path in (area, netlist, json_netlist):
+        require_output(path)
+    if args.functional_models:
+        model_script = out / "functional-models.ys"
+        models = out / "cells.functional.v"
+        commands = [f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {lib}"
+                    for lib in libs]
+        commands.append(f"write_verilog -noattr {yosys_path(models)}")
+        model_script.write_text("\n".join(commands) + "\n", encoding="utf-8")
+        run([yosys, "-s", model_script], out / "functional-models.log", args.timeout)
+        require_output(models)
+
+
+def verify_formal(args, out):
+    yosys = tool("yosys")
+    check_yosys(yosys, args.timeout, log=out / "version.log")
+    script = out / "formal.ys"
+    trace = yosys_path(out / "counterexample.vcd")
+    timing = f"-seq {args.depth}"
+    if args.mode == "prove":
+        timing = f"-seq 1 -tempinduct -maxsteps {args.depth}"
+    script.write_text("\n".join([
+        yosys_read_verilog(args, formal=True),
+        f"prep -top {args.top} -flatten",
+        "chformal -lower",
+        "delete t:$scopeinfo",
+        "check -assert",
+        f"select -module {args.top}",
+        "select -assert-any t:$assert",
+        "select -assert-none t:$check t:$cover t:$live t:$fair t:$print",
+        f"sat {timing} -set-assumes -prove-asserts -verify"
+        f" -show-ports -show-regs -dump_vcd {trace}",
+        "",
+    ]), encoding="utf-8")
+    log = out / "formal.log"
+    run([yosys, "-s", script], log, args.timeout)
+    if args.mode == "bmc":
+        print(f"BMC PASS within {args.depth} steps")
+    else:
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            if not any(line.strip() == "Induction step proven: SUCCESS!" for line in stream):
+                raise ValueError(f"induction proof not confirmed; see {log}")
+        print(f"Induction proof PASS (maximum induction length: {args.depth})")
+
+
+def sta_section(log_text, name, log):
+    begin = f"SKY130_FLOW_BEGIN_{name}"
+    end = f"SKY130_FLOW_END_{name}"
+    lines = log_text.splitlines()
+    try:
+        first = lines.index(begin) + 1
+        last = lines.index(end, first)
+    except ValueError as error:
+        raise ValueError(f"missing {name.lower()} report in {log}") from error
+    return "\n".join(lines[first:last]).strip() + "\n"
+
+
+def validate_power_total(report, log):
+    total = next((line.split()[1:5] for line in report.splitlines()
+                  if re.match(r"^\s*Total\s+", line)), [])
+    try:
+        values = [float(value) for value in total]
+    except ValueError as error:
+        raise ValueError(f"invalid Total power row in {log}") from error
+    if len(values) != 4 or not all(math.isfinite(value) for value in values):
+        raise ValueError(f"missing or non-finite Total power in {log}")
+
+
+def analyze(args, out):
+    power_only = args.step == "power"
+    activity = args.activity_vcd or args.activity_saif
+    executable = args.sta_bin
+    if executable is None and supported_platform():
+        executable = out / "opensta-runtime" / "sta"
+        unpack_opensta(executable)
+    if executable is None:
+        executable = tool("sta", "opensta")
+    check_opensta(executable, args.timeout, log=out / "version.log")
+
+    activity_kind = "vcd" if args.activity_vcd else "saif" if args.activity_saif else ""
+    variables = {
+        "SKY130_FLOW_LIB_COUNT": len(args.lib),
+        "SKY130_FLOW_NETLIST": args.netlist,
+        "SKY130_FLOW_SDC": args.sdc,
+        "SKY130_FLOW_TOP": args.top,
+        "SKY130_FLOW_SPEF": args.spef,
+        "SKY130_FLOW_ACTIVITY": activity,
+        "SKY130_FLOW_ACTIVITY_KIND": activity_kind,
+        "SKY130_FLOW_POWER_ONLY": int(power_only),
+        "SKY130_FLOW_SCOPE": args.scope,
+        "SKY130_FLOW_POWER": int(power_only or args.power or activity is not None),
+    }
+    libraries = opensta_liberty(args.lib, out)
+    variables.update({f"SKY130_FLOW_LIB_{index}": path for index, path in enumerate(libraries)})
+    env = os.environ.copy()
+    env.update({key: str(value) if value is not None else "" for key, value in variables.items()})
+    template = Path(__file__).with_name("sta.tcl")
+    script = out / "sta.tcl"
+    shutil.copyfile(template, script)
+    log = out / "sta.log"
+    run([executable, "-no_init", "-exit", script], log, args.timeout, env)
+    log_text = log.read_text(encoding="utf-8", errors="replace")
+    if "SKY130_FLOW_STA_COMPLETE" not in log_text.splitlines():
+        raise ValueError(f"OpenSTA did not complete the report script; see {log}")
+    if power_only:
+        coverage = sta_section(log_text, "ACTIVITY", log)
+        (out / "activity.rpt").write_text(coverage, encoding="utf-8")
+        if args.spef:
+            parasitics = sta_section(log_text, "PARASITICS", log)
+            (out / "parasitics.rpt").write_text(parasitics, encoding="utf-8")
+        annotated = re.search(rf"(?im)^\s*{activity_kind}\s+(\d+)\s*$", coverage)
+        if annotated is None:
+            annotated = re.search(r"(?i)\bAnnotated\s+(\d+)\s+pin activities\b", coverage)
+        if not annotated or int(annotated.group(1)) == 0:
+            raise ValueError(f"no {activity_kind.upper()} activity confirmed; check DUT scope and netlist names in {out / 'activity.rpt'}")
+        report = sta_section(log_text, "POWER", log)
+        validate_power_total(report, log)
+        parasitic_note = "SPEF applied; see parasitics.rpt." if args.spef else "No SPEF interconnect parasitics."
+        (out / "power.rpt").write_text(f"{parasitic_note}\n\n{report}", encoding="utf-8")
+        print(out / "power.rpt")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    steps = parser.add_subparsers(dest="step", required=True)
+    libs = steps.add_parser("libs", help="list Liberty files for a selected PDK and corner")
+    libs.add_argument("--pdk-root", default=os.environ.get("PDK_ROOT"))
+    libs.add_argument("--pdk", choices=["asap7", "sky130A", "sky130B"], default="asap7")
+    libs.add_argument("--corner", type=str.upper, choices=["TT"], help="ASAP7 corner (TT)")
+    pdk = steps.add_parser("pdk", help="install SKY130A or ASAP7 data in a project PDK directory")
+    pdk.add_argument("--out", required=True, type=Path, help="new or matching PDK root")
+    pdk.add_argument("--pdk", choices=["asap7", "sky130A"], default="asap7")
+    pdk.add_argument("--profile", choices=["rtl", "open-pdks"], default="rtl",
+                     help="offline RTL (default) or full Open PDKs SKY130 HD")
+    for step in (pdk, libs):
+        step.add_argument("--vt", action="append", type=str.upper, choices=ASAP7_VTS,
+                          help="ASAP7 threshold library, repeat for mixed-Vt (default RVT)")
+        step.add_argument("--track", choices=ASAP7_TRACKS,
+                          help="ASAP7 standard-cell height (default 6 tracks)")
+    toolchain = steps.add_parser("toolchain", help="install or check reusable Debian 13 x86-64 tools")
+    toolchain.add_argument("--out", required=True, type=Path, help="new or matching toolchain root")
+    sim = steps.add_parser("sim", help="compile and run a self-checking testbench")
+    synth = steps.add_parser("synth", help="flatten and map synthesizable RTL")
+    sta = steps.add_parser("sta", help="run single-corner timing and optional power analysis")
+    power = steps.add_parser("power", help="estimate average netlist power from VCD or SAIF")
+    formal = steps.add_parser("formal", help="check assertions with Yosys SAT")
+    for step in (sim, synth, sta, formal, power):
+        step.add_argument("--top", required=True, type=module_name)
+        step.add_argument("--out", required=True, type=Path, help="new output directory")
+        step.add_argument("--timeout", type=positive_int, default=300, help="seconds per tool invocation")
+    for step in (sim, synth, formal):
+        step.add_argument("--incdir", action="append", type=lambda value: Path(value).resolve(), default=[])
+        step.add_argument("--define", action="append", default=[])
+    sim.add_argument("--filelist", action="append", type=input_file, default=[])
+    sim.add_argument("--plusarg", action="append", default=[])
+    sim.add_argument("--expect", help="exact PASS line emitted by the testbench")
+    sim.add_argument("sources", nargs="*", type=input_file)
+    synth.add_argument("sources", nargs="+", type=input_file)
+    synth.add_argument("--lib", action="append", required=True, type=input_file,
+                      help="Liberty file, repeat for library families at the same corner")
+    synth.add_argument("--abc-delay-ps", type=positive_int)
+    synth.add_argument("--functional-models", action="store_true",
+                       help="emit zero-delay Verilog cell behavior from the selected Liberty files")
+    formal.add_argument("--mode", choices=["bmc", "prove"], default="bmc",
+                        help="bounded model checking (default) or temporal induction")
+    formal.add_argument("--depth", type=positive_int, default=20,
+                        help="BMC steps or maximum induction length (default: 20)")
+    formal.add_argument("sources", nargs="+", type=input_file)
+    for step in (sta, power):
+        step.add_argument("--lib", action="append", required=True, type=input_file,
+                          help="Liberty file, repeat for library families at the same corner")
+        step.add_argument("--netlist", required=True, type=input_file)
+        step.add_argument("--sdc", required=True, type=input_file)
+        step.add_argument("--spef", type=input_file, help="matching extracted parasitics")
+        step.add_argument("--sta-bin", type=input_file,
+                          help=f"use this OpenSTA {OPENSTA_VERSION} executable")
+        trace = step.add_mutually_exclusive_group(required=step is power)
+        trace.add_argument("--activity-vcd", type=input_file, help="VCD trace (optionally gzip-compressed)")
+        trace.add_argument("--activity-saif", type=input_file, help="SAIF trace (optionally gzip-compressed)")
+        step.add_argument("--scope", required=step is power, help="DUT hierarchy such as tb/dut")
+    sta.add_argument("--power", action="store_true", help="include estimates using default activity")
+    power.set_defaults(power=True)
+    args = parser.parse_args()
+
+    if args.step in ("pdk", "libs"):
+        step_parser = pdk if args.step == "pdk" else libs
+        if args.pdk != "asap7":
+            if args.vt:
+                step_parser.error("--vt is only available for ASAP7")
+            if args.track:
+                step_parser.error("--track is only available for ASAP7")
+        args.track = args.track or ASAP7_DEFAULT_TRACK
+        args.vt = list(dict.fromkeys(args.vt or ["RVT"]))
+    if args.step == "pdk":
+        profiles = ("rtl",) if args.pdk == "asap7" else ("rtl", "open-pdks")
+        if args.profile not in profiles:
+            pdk.error(f"profile {args.profile} is unavailable for {args.pdk}")
+    if args.step == "libs" and args.corner and args.pdk != "asap7":
+        libs.error("--corner is supported for ASAP7")
+    if args.step == "sim" and not (args.sources or args.filelist):
+        sim.error("supply source files or --filelist")
+    if args.step == "synth" and any(lib.suffix != ".lib" for lib in args.lib):
+        synth.error("use an uncompressed Liberty .lib file")
+    if args.step == "sta" and bool(args.activity_vcd or args.activity_saif) != bool(args.scope):
+        sta.error("supply --scope together with --activity-vcd or --activity-saif")
+
+    try:
+        if args.step == "toolchain":
+            install_toolchain(args.out)
+            return 0
+        if args.step == "pdk":
+            if args.pdk == "asap7":
+                install_asap7(args.out, args.vt, args.track)
+            else:
+                install_pdk(args.profile, args.out)
+            return 0
+        if args.step == "libs":
+            list_libs(args)
+            return 0
+        out = args.out.expanduser().resolve()
+        out.mkdir(parents=True, exist_ok=False)
+        # Retain the run inputs for comparisons and reproducibility.
+        record = {"cwd": str(Path.cwd()), "args": vars(args).copy()}
+        if args.step in ("synth", "sta", "power"):
+            digests = {}
+            for library in args.lib:
+                with library.open("rb") as source:
+                    digest = hashlib.sha256()
+                    for block in iter(lambda: source.read(1024 * 1024), b""):
+                        digest.update(block)
+                digests[str(library)] = digest.hexdigest()
+            if len(args.lib) == 1:
+                record["args"]["lib"] = args.lib[0]
+                record["lib_sha256"] = next(iter(digests.values()))
+            else:
+                record["lib_sha256_by_file"] = digests
+        (out / "inputs.json").write_text(json.dumps(record, default=str, indent=2) + "\n", encoding="utf-8")
+        actions = {"sim": simulate, "synth": synthesize, "sta": analyze, "power": analyze, "formal": verify_formal}
+        actions[args.step](args, out)
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

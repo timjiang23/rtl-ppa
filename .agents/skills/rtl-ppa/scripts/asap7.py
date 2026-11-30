@@ -1,0 +1,121 @@
+"""Provision bundled ASAP7 TT standard-cell libraries."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+
+from pdk import check_files, copy_notices, extract_bundle, verify_sha256
+
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets/asap7"
+TRACKS = ("6", "7.5")
+DEFAULT_TRACK = TRACKS[0]
+VTS = ("RVT", "LVT", "SLVT")
+FAMILIES = ("AO", "INVBUF", "OA", "SEQ", "SIMPLE")
+MARKER = "asap7-skill-pdk.json"
+
+
+# v26 TT SIMPLE sources close the library before the last cell.
+SIMPLE_TT_DIGESTS = {
+    "RVT": "26e0d5a7c502a8551ac97dcc857b906d1732172b9ed03bf79349425272a2f601",
+    "LVT": "5fa0b2ebd1cb1f05bd7cd76be9e8fcba8d30ab506189e8a74960a0674568e6f4",
+    "SLVT": "19ad18731466ee90d89bc85bd7c4a0329e9956db6190f311ea1156b058019f6b",
+}
+
+
+def opensta_liberty(libraries, out):
+    originals = {f"asap7sc6t_SIMPLE_{vt}_TT_nldm_211010.lib": digest
+                 for vt, digest in SIMPLE_TT_DIGESTS.items()}
+    prepared = []
+    notes = []
+    for library in libraries:
+        expected = originals.get(library.name)
+        if expected is not None:
+            data = library.read_bytes()
+            if hashlib.sha256(data).hexdigest() == expected:
+                old = b"\n}\n\n  cell (NAND5xp2R_ASAP7_6t_"
+                corrected = b"\n\n  cell (NAND5xp2R_ASAP7_6t_"
+                if data.count(old) != 1:
+                    raise ValueError(f"unexpected ASAP7 Liberty structure: {library}")
+                target = out / "opensta-libs" / library.name
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(data.replace(old, corrected, 1))
+                notes.append(f"{library} -> {target} (removed early library closing brace)")
+                library = target
+        prepared.append(library)
+    if notes:
+        (out / "liberty-compat.log").write_text("\n".join(notes) + "\n", encoding="utf-8")
+    return prepared
+
+
+def track_library(track):
+    if track == "6":
+        return Path("asap7/libs.ref/asap7sc6t_26"), "asap7sc6t", (*FAMILIES, "CKINVDC")
+    return Path("asap7/libs.ref/asap7sc7p5t_28"), "asap7sc7p5t", FAMILIES
+
+
+def tt_libs(root, vts, track=DEFAULT_TRACK):
+    cell_root, prefix, families = track_library(track)
+    lib_dir = root / cell_root / "lib"
+    if not lib_dir.is_dir():
+        lib_dir = root.joinpath(*cell_root.parts[1:], "lib")
+    libraries = []
+    for vt in vts:
+        for family in families:
+            pattern = f"{prefix}_{family}_{vt}_TT_nldm_*.lib"
+            matches = sorted(path for path in lib_dir.glob(pattern)
+                             if "_FAKE" not in path.name and path.is_file())
+            if len(matches) != 1:
+                raise ValueError(f"expected one ASAP7 {track}-track {vt} TT {family} Liberty under {lib_dir}, "
+                                 f"found {len(matches)}. Check the installed --track and --vt.")
+            libraries.extend(matches)
+    return libraries
+
+
+def install_asap7(out, vts, track=DEFAULT_TRACK):
+    out = out.expanduser().resolve()
+    cell_root, _, _ = track_library(track)
+    assets = ASSETS.with_name("asap7-6t") if track == "6" else ASSETS
+    metadata = json.loads((assets / "provenance.json").read_text(encoding="utf-8"))
+    if track == "6":
+        identity = {"revision": metadata["revision"], "track": track, "profile": "rtl"}
+        available_bundles = metadata["tt_bundles"]
+    else:
+        identity = {"orfs": metadata["orfs"], "profile": "rtl"}
+        available_bundles = {
+            "RVT": {"archive": "asap7-rvt-tt.tar.xz", "sha256": metadata["bundle_sha256"],
+                    "files": metadata["bundle_files"]},
+            **metadata["tt_bundles"],
+        }
+    if vts != ["RVT"]:
+        identity["vt"] = sorted(vts)
+
+    bundles = [available_bundles[vt] for vt in vts]
+    required = {cell_root / name for bundle in bundles for name in bundle["files"]}
+    marker = out / MARKER
+    if out.exists():
+        if marker.is_file():
+            installed = json.loads(marker.read_text(encoding="utf-8"))
+            if installed in (identity, {**identity, "profile": "rvt"}):
+                check_files(out, required)
+                print(out)
+                return
+        raise ValueError(f"destination already exists: {out}. Choose a new PDK root.")
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".asap7-", dir=out.parent) as temp:
+        staging = Path(temp) / "pdk"
+        staging.mkdir()
+        for bundle in bundles:
+            archive = assets / bundle["archive"]
+            verify_sha256(archive, bundle["sha256"])
+            extract_bundle(archive, staging, {cell_root / name for name in bundle["files"]})
+        notice_dir = staging / "asap7/licenses"
+        notice_dir.parent.mkdir(parents=True, exist_ok=True)
+        copy_notices(assets, notice_dir)
+        check_files(staging, required)
+        (staging / MARKER).write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
+        if out.exists():
+            raise ValueError(f"destination already exists: {out}")
+        staging.rename(out)
+    print(out)
