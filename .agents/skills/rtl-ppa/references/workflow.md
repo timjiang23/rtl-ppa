@@ -28,3 +28,7 @@
 - [Icarus Verilog 编译选项](https://steveicarus.github.io/iverilog/usage/command_line_flags.html) · [vvp 运行选项](https://steveicarus.github.io/iverilog/usage/vvp_flags.html)
 - [Yosys 技术映射命令](https://yosyshq.readthedocs.io/projects/yosys/en/stable/cmd/index_passes_techmap.html)
 - [OpenSTA 命令](https://opensta.readthedocs.io/en/latest/Commands/) · [OpenSTA 示例](https://github.com/The-OpenROAD-Project/OpenSTA/blob/master/doc/Examples.md)
+
+综合在粗粒度阶段输出 `memory.json` 和 `memory.rpt`。用 `--large-memory-bits N` 调整告警。报告记录逻辑容量、读写端口、时钟连线 ID、读延迟、碰撞 mask 和写使能分组。memory_map 之后的面积无法可靠归因时写为 N/A。未知 Macro 由 `mapping.json` 标出，探索报告将不完整的总面积标为空值。
+
+加上 `--reject-large-memory` 可先运行粗粒度检查，在达到阈值时停止于 `memory_map` 之前。建议先看项目是否提供适用的 SRAM Macro。

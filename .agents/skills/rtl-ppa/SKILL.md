@@ -20,7 +20,7 @@ description: 在 Codex 中从 GitHub 仓库 timjiang23/rtl-ppa 获取完整 RTL/
 
 ## 跨项目准备环境
 
-在 Codex 中优先使用 [GitHub 仓库](https://github.com/timjiang23/rtl-ppa) 的完整检出。已打开该仓库时，在仓库根目录设置 `skill_dir="$PWD/.agents/skills/rtl-ppa"`。在其他项目中，确认尚未检出时用 `git clone https://github.com/timjiang23/rtl-ppa.git` 获取，已有独立检出时用 `git -C <检出目录> pull --ff-only` 更新，再将 `skill_dir` 指向其中的 `.agents/skills/rtl-ppa`。该私有仓库需要有读取权限的 GitHub 连接。当前会话只提供技能正文时，从完整检出定位脚本和资源。
+在 Codex 中优先使用 [GitHub 仓库](https://github.com/timjiang23/rtl-ppa) 的完整检出。已打开该仓库时，在仓库根目录设置 `skill_dir="$PWD/.agents/skills/rtl-ppa"`。在其他项目中，确认尚未检出时用 `git clone https://github.com/timjiang23/rtl-ppa.git` 获取，已有独立检出时用 `git -C <检出目录> pull --ff-only` 更新，再将 `skill_dir` 指向其中的 `.agents/skills/rtl-ppa`。该公开仓库支持匿名检出。当前会话只提供技能正文时，从完整检出定位脚本和资源。
 
 GitHub 检出包含 `assets/toolchain/debian13-x86_64/` 中固定的 Icarus 和 Yosys/ABC 软件包，以及内置 OpenSTA 3.2.0 和离线 PDK。检出完成后，`toolchain` 校验本地包的 SHA-256，再解包安装。使用未带本地软件包的技能副本时，`toolchain` 从固定的 Debian 快照下载同一组软件包。
 
@@ -77,3 +77,7 @@ python3 "$flow" formal --top demo_formal --mode prove --depth 8 \
 ```
 
 示例同时检查一拍 XOR 属性和新旧实现的输出等价性。可用 `--define FORMAL_INJECT_BUG` 注入可定位的差异，再用新的输出目录验证会发现反例。用项目已有的 SymbiYosys 或 EQY 任务处理覆盖、多时钟或更大规模的等价验证。
+
+## 综合探索
+
+日常迭代先跑一次默认综合与 OpenSTA。需要达到明确 PPA 目标时，用 `scripts/sweep.py --profile focused` 在基线未达标时最多试一次 ABC。关键路径或单元面积报告定位到算术瓶颈时，再用 `synth --adder-arch`、`--mul-arch` 或 `--asap7-adders` 做专项对比。用 `scripts/equivalence.py` 验证准备采用的网表。先检查 `memory.rpt` 的大容量存储告警。见 [架构探索](references/exploration.md)。

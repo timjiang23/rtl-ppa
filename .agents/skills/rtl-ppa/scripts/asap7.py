@@ -11,6 +11,7 @@ ASSETS = Path(__file__).resolve().parents[1] / "assets/asap7"
 TRACKS = ("6", "7.5")
 DEFAULT_TRACK = TRACKS[0]
 VTS = ("RVT", "LVT", "SLVT")
+VT_TAGS = dict(zip(VTS, ("R", "L", "SL")))
 FAMILIES = ("AO", "INVBUF", "OA", "SEQ", "SIMPLE")
 MARKER = "asap7-skill-pdk.json"
 
@@ -59,7 +60,7 @@ def adder_map(libraries, primary_vt, out):
     if len(matches) != 1:
         raise ValueError(f"FA/HA mapping needs one ASAP7 {primary_vt} TT SIMPLE Liberty")
     six_track = matches[0].name.startswith("asap7sc6t_")
-    suffix = f"ASAP7_{'6t' if six_track else '75t'}_{primary_vt[0]}"
+    suffix = f"ASAP7_{'6t' if six_track else '75t'}_{VT_TAGS[primary_vt]}"
     fa = f"{'FAxp33' if six_track else 'FAx1'}_{suffix}"
     ha = f"HAxp5_{suffix}"
     library = matches[0].read_text(encoding="utf-8")

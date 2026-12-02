@@ -25,3 +25,11 @@
 - 在报告中附上属性、等价结论和边界，再比较两版 Yosys 面积与 OpenSTA 时序。
 
 参考 [Yosys SAT 命令](https://yosyshq.readthedocs.io/projects/yosys/en/v0.57/cmd/index_formal.html) · [SymbiYosys Formal Verilog](https://yosyshq.readthedocs.io/projects/sby/en/latest/verilog.html) · [EQY 配置格式](https://yosyshq.readthedocs.io/projects/eqy/en/latest/config.html)。
+
+## 综合后组合等价
+
+`scripts/equivalence.py --top TOP --gold rtl.v --gate mapped.v --models cells.functional.v --out RUN`。重复 `--gold`、`--gate`、`--models` 提供多个文件。用综合同次导出的功能模型。RTL 对 RTL 时省略 `--models`。当前组合 SAT miter 可返回 PROVEN、FAIL、UNKNOWN、TIMEOUT 或 UNSUPPORTED。包含触发器、ICG、锁存器或无法展开的 Macro 时需要项目的时钟及复位证明；现有门级回归提供独立证据。
+
+对单一正边沿、直接连到顶层时钟且具备同步高有效复位的设计，可加 `--cycles N --clock clk --reset rst`。第 1 步置复位，随后逐步比较，从任意二值初态启动。成功标为 BOUNDED_PASS。有界证据不进入默认正式推荐。
+
+独立等价命令把经检查的 miter 写为 RTLIL，再让 SAT 直接加载它。准备命令和日志在 `prepare.ys`／`prepare.log`，求解命令和日志在 `equivalence.ys`／`equivalence.log`。单一 `--timeout` 覆盖两阶段。

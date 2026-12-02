@@ -2,6 +2,10 @@
 """Run RTL simulation, formal verification, and ASAP7 synthesis and STA."""
 import argparse
 from collections import Counter
+from fnmatch import fnmatchcase
+import time
+from arithmetic import ADDERS, MULTIPLIERS, inventory, check_booth
+from memory import report as memory_report
 import hashlib
 import json
 import math
@@ -15,7 +19,7 @@ import sys
 import tarfile
 
 from asap7 import (
-    ABC_SIZING_EXCLUSIONS,
+    ABC_SIZING_EXCLUSIONS, VT_TAGS,
     DEFAULT_TRACK as ASAP7_DEFAULT_TRACK,
     TRACKS as ASAP7_TRACKS, VTS as ASAP7_VTS, adder_map, install_asap7, prepare_liberty, tt_libs,
 )
@@ -155,7 +159,8 @@ def synthesize(args, out):
     json_netlist = out / "mapped.json"
     library_inventory = out / "liberty-cells.json"
     delay = f" -D {args.abc_delay_ps}" if args.abc_delay_ps else ""
-    abc_options = lib_options + delay
+    exclusions = "".join(f" -dont_use {name}" for name in args.dont_use)
+    abc_options = lib_options + delay + exclusions
     if args.abc_driver:
         constraints = out / "abc.constr"
         constraints.write_text(f"set_driving_cell {args.abc_driver}\nset_load {args.abc_load_ff:g}\n",
@@ -180,12 +185,42 @@ def synthesize(args, out):
         if len(primary) != 1:
             raise ValueError(f"expected one ASAP7 {args.asap7_primary_vt} TT SEQ Liberty")
         sequential_options = f"-liberty {yosys_path(primary[0])}"
+    if args.abc_driver:
+        # ABC's driver must come from the same set supplied to the mapper.
+        if not any(re.search(rf"\bcell\s*\(\s*[\"]?{re.escape(args.abc_driver)}[\"]?\s*\)",
+                             lib.read_text(encoding="utf-8", errors="replace")) for lib in libraries):
+            raise ValueError(f"ABC driving cell {args.abc_driver} not found in selected Liberty files")
     if args.asap7_adders:
         mapper = adder_map(libraries, args.asap7_primary_vt or "RVT", out)
         synth += f" -arith_tree -extra-map {yosys_path(mapper)}"
-    synth_steps = [synth]
+    experimental = args.adder_arch != "default" or args.mul_arch != "default"
+    if args.adder_arch not in ("default", "brent-kung"):
+        synth += f" -extra-map +/choices/{args.adder_arch}.v"
+    before_synth = []
+    if args.mul_arch.startswith("booth"):
+        probe = out / "arithmetic-input.json"
+        run([yosys, "-p", f"{yosys_read_verilog(args)}; hierarchy -check -top {args.top}; "
+             f"proc; flatten; opt; write_json {yosys_path(probe)}"],
+            out / "arithmetic-input.log", args.timeout, env)
+        cells, operators_before = inventory(probe, args.top)
+        check_booth(cells, operators_before, args.mul_arch)
+        if args.mul_arch == "booth":
+            synth += " -booth"
+        else:
+            before_synth = ["proc", "flatten", "opt", "booth -lowpower"]
+    coarse = out / "coarse.json"
+    synth_steps = [f"{synth} -run begin:fine", f"write_json {yosys_path(coarse)}",
+                   f"{synth} -run fine:"]
     if args.clockgate_min_ff:
-        synth_steps.append(f"clockgate {sequential_options} -min_net_size {args.clockgate_min_ff}")
+        synth_steps.append(f"clockgate {sequential_options}{exclusions} -min_net_size {args.clockgate_min_ff}")
+    frontend = [*(f"read_liberty -lib {lib}" for lib in libs),
+                yosys_read_verilog(args), f"hierarchy -check -top {args.top}", *before_synth]
+    if args.reject_large_memory:
+        guard = out / "memory-guard.ys"
+        guard.write_text("\n".join([*frontend, *synth_steps[:2]]) + "\n")
+        run([yosys, "-s", guard], out / "memory-guard.log", args.timeout, env)
+        if any(obj["large"] for obj in memory_report(coarse, out, args.large_memory_bits)["objects"]):
+            raise ValueError(f"large memory would be lowered to logic; see {out / 'memory.rpt'}")
     area_begin = "RTL_PPA_FLOW_AREA_BEGIN"
     area_end = "RTL_PPA_FLOW_AREA_END"
     script.write_text("\n".join([
@@ -193,8 +228,9 @@ def synthesize(args, out):
         f"write_json {yosys_path(library_inventory)}",
         yosys_read_verilog(args),
         f"hierarchy -check -top {args.top}",
+        *before_synth,
         *synth_steps,
-        f"dfflibmap {sequential_options}",
+        f"dfflibmap {sequential_options}{exclusions}",
         f"abc -exe yosys-abc {abc_options}",
         "clean",
         "delete t:$scopeinfo",
@@ -208,7 +244,26 @@ def synthesize(args, out):
         "",
     ]), encoding="utf-8")
     log = out / "synth.log"
-    run([yosys, "-s", script], log, args.timeout, env)
+    try:
+        run([yosys, "-s", script], log, args.timeout, env)
+    finally:
+        if coarse.is_file():
+            memory_report(coarse, out, args.large_memory_bits)
+    _, operators = inventory(coarse, args.top)
+    trace = log.read_text(encoding="utf-8", errors="replace")
+    adder = args.adder_arch if args.adder_arch != "default" else "brent-kung"
+    adder_used = bool(re.search(r"Using template .*lcu_" + adder.replace("-", "_") + r"\b", trace))
+    booth_count = len(re.findall(r"(?im)^Mapping cell .* to .*Booth multiplier", trace))
+    booth_used = booth_count > 0
+    (out / "arithmetic.json").write_text(json.dumps({
+        "requested_adder": args.adder_arch, "requested_multiplier": args.mul_arch,
+        "observed_prefix_template": adder if adder_used else None,
+        "booth_log_evidence": booth_used, "coarse_operators": operators,
+    }, indent=2) + "\n")
+    if experimental and args.adder_arch != "default" and not adder_used:
+        raise ValueError(f"{adder}: no matching carry template used; see {log}")
+    if args.mul_arch.startswith("booth") and booth_count != sum(op["type"] == "$mul" for op in operators_before):
+        raise ValueError(f"Booth did not map every eligible input multiplier; see {log}")
     # Yosys versions differ in how tee handles quoted filenames.
     with log.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
@@ -228,6 +283,12 @@ def synthesize(args, out):
         require_output(path)
     write_mapping_report(args.top, json_netlist, library_inventory, out)
     library_inventory.unlink()
+    if args.dont_use:
+        report = json.loads((out / "mapping.json").read_text())
+        banned = [name for name in report["cell_counts"]
+                  if any(fnmatchcase(name, pattern) for pattern in args.dont_use)]
+        if banned:
+            raise ValueError(f"excluded cells present in the final netlist: {', '.join(banned)}")
     if args.functional_models:
         model_script = out / "functional-models.ys"
         models = out / "cells.functional.v"
@@ -247,10 +308,11 @@ def write_mapping_report(top, netlist, inventory, out):
     total = sum(counts.values())
     mapped = total - sum(unmapped.values())
     vt_counts = Counter()
+    vt_names = {tag: vt for vt, tag in VT_TAGS.items()}
     for name, count in counts.items():
-        vt = re.search(r"_ASAP7_(?:6t|75t)_([RLS])$", name)
+        vt = re.search(r"_ASAP7_(?:6t|75t)_(R|L|SL)$", name)
         if vt:
-            vt_counts[{"R": "RVT", "L": "LVT", "S": "SLVT"}[vt[1]]] += count
+            vt_counts[vt_names[vt[1]]] += count
     report = {
         "total_instances": total,
         "liberty_mapped_instances": mapped,
@@ -409,6 +471,12 @@ def main():
     synth.add_argument("sources", nargs="+", type=input_file)
     synth.add_argument("--lib", action="append", required=True, type=input_file,
                       help="Liberty file, repeat for library families at the same corner")
+    synth.add_argument("--adder-arch", choices=ADDERS, default="default")
+    synth.add_argument("--mul-arch", choices=MULTIPLIERS, default="default")
+    synth.add_argument("--large-memory-bits", type=positive_int, default=4096)
+    synth.add_argument("--reject-large-memory", action="store_true",
+                       help="inspect coarse netlist and stop before memory_map if the threshold is reached")
+    synth.add_argument("--dont-use", action="append", default=[])
     synth.add_argument("--abc-delay-ps", type=positive_int)
     synth.add_argument("--abc-strategy", choices=("default", "area", "speed"), default="default")
     synth.add_argument("--abc-driver", type=cell_name, help="ABC primary-input driving cell")
@@ -446,6 +514,8 @@ def main():
         args.vt = list(dict.fromkeys(args.vt or ["RVT"]))
     if args.step == "sim" and not (args.sources or args.filelist):
         sim.error("supply source files or --filelist")
+    if args.step == "synth" and any(not re.fullmatch(r"[A-Za-z0-9_*?]+", name) for name in args.dont_use):
+        synth.error("--dont-use accepts simple cell names and * / ? patterns")
     if args.step == "synth" and any(lib.suffix != ".lib" for lib in args.lib):
         synth.error("use an uncompressed Liberty .lib file")
     if args.step == "synth" and bool(args.abc_driver) != (args.abc_load_ff is not None):
@@ -470,7 +540,19 @@ def main():
         out = args.out.expanduser().resolve()
         out.mkdir(parents=True, exist_ok=False)
         # Retain the run inputs for comparisons and reproducibility.
-        record = {"cwd": str(Path.cwd()), "args": vars(args).copy()}
+        revision = subprocess.run(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"],
+                                  capture_output=True, text=True)
+        record = {"cwd": str(Path.cwd()), "args": vars(args).copy(), "command": sys.argv,
+                  "skill_commit": revision.stdout.strip() or None, "input_sha256": {}}
+        for path in [*getattr(args, "sources", []), getattr(args, "sdc", None),
+                     getattr(args, "netlist", None), getattr(args, "activity_vcd", None),
+                     getattr(args, "activity_saif", None), getattr(args, "spef", None)]:
+            if path is not None:
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(block)
+                record["input_sha256"][str(path)] = digest.hexdigest()
         if args.step in ("synth", "sta", "power"):
             digests = {}
             for library in args.lib:
@@ -486,7 +568,11 @@ def main():
                 record["lib_sha256_by_file"] = digests
         (out / "inputs.json").write_text(json.dumps(record, default=str, indent=2) + "\n", encoding="utf-8")
         actions = {"sim": simulate, "synth": synthesize, "sta": analyze, "power": analyze, "formal": verify_formal}
-        actions[args.step](args, out)
+        started = time.monotonic()
+        try:
+            actions[args.step](args, out)
+        finally:
+            (out / "runtime.json").write_text(json.dumps({"seconds": time.monotonic() - started}) + "\n")
         return 0
     except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
         print(f"error: {error}", file=sys.stderr)

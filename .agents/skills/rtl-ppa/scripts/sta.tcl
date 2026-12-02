@@ -37,7 +37,7 @@ if {[catch {
         check_setup -verbose
         foreach delay {max min} {
             puts "=== $delay timing ==="
-            report_checks -path_delay $delay -group_path_count 5 -format full_clock_expanded
+            report_checks -path_delay $delay -sort_by_slack -group_path_count 5 -format full_clock_expanded
             report_worst_slack -$delay
             report_wns -$delay
             report_tns -$delay

@@ -62,3 +62,5 @@ python3 "$flow" libs --pdk-root "$asap_root" "${vt_args[@]}"
 参考 [ASU ASAP7 PDK](https://asap.asu.edu/) · [OpenROAD-flow-scripts ASAP7](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/95bfc77c9e323a71ce5b57c03cfae6a17fd098d8/flow/platforms/asap7)。
 
 6-track 来源 [OpenROAD ASAP7 6-track v26](https://github.com/The-OpenROAD-Project/asap7sc6t_26/tree/390b49923f5e9acb4f0a945c2590c5627c89bcdb)。
+
+跨 track 比较支持 `--adder-arch`、`--mul-arch`、重复的 `--dont-use` 和 `--abc-load-ff`。给出负载时，按 track、同一 Vt 和 `--abc-driver-strength` 构造 BUFx 驱动单元名称，默认 x2。检查实际库中存在对应单元。报告保留每组单位及约束完整性。
