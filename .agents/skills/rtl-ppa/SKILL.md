@@ -13,7 +13,7 @@ description: 在 Codex 中从 GitHub 仓库 timjiang23/rtl-ppa 获取完整 RTL/
 | `pdk` | 项目或共享 PDK 目录 | 离线展开默认 ASAP7 6-track RVT TT 或显式选择 SKY130A HD |
 | `sim` | testbench 顶层、RTL/testbench 或 `--filelist` | `compile.log`、`sim.log`、`sim.vvp` |
 | `libs` | `PDK_ROOT` 或 `--pdk-root`、`--pdk` | 默认 ASAP7 6-track RVT TT 或所选库的 Liberty 路径 |
-| `synth` | RTL 顶层、可综合源文件、一个或多个 `--lib` | `mapped.v`、`mapped.json`、`area.rpt`、`synth.log`、`version.log`、`abc-version.log` 和可选功能模型 |
+| `synth` | RTL 顶层、可综合源文件、一个或多个 `--lib` | `mapped.v`、`mapped.json`、`mapping.json`、`area.rpt`、`synth.log`、工具版本和可选功能模型 |
 | `formal` | formal harness 顶层、RTL 和断言，按需指定深度及证明模式 | `formal.ys`、`formal.log`、`version.log`，有可导出反例时生成 `counterexample.vcd` |
 | `sta` | 同一顶层、门级网表、Liberty、SDC，可选 SPEF 和活动文件 | `version.log`、`sta.log`，含约束检查、setup/hold 和可选功耗 |
 | `power` | 后端门级网表、Liberty、SDC、VCD 或 SAIF，建议提供 SPEF | `version.log`、`power.rpt`、`activity.rpt`、可选 `parasitics.rpt` |
@@ -79,6 +79,8 @@ python3 "$flow" sta --top demo --lib "$lib" --netlist build/demo-synth/mapped.v 
 ## ASAP7
 
 默认使用 **6-track v26、RVT、TT**。ASAP7 的内置安装和选库只覆盖 TT。可加 `--track 7.5` 或 `--vt LVT`、`--vt SLVT` 切换 TT 库，也可重复 `--vt` 使用混合 Vt。综合和 STA 使用同一组选定的 Liberty。完整流程见 [ASAP7 工艺参考](references/asap7.md)。
+
+用 `synth --asap7-adders` 和 `--clockgate-min-ff N` 分别试验 FA/HA 和 ICG。用 `scripts/asap7_compare.py` 对同一 RTL 与 SDC 运行两种 track，用 `scripts/asap7_mapping_smoke.py` 验证专用单元映射和逐周期门级行为。
 
 ## Yosys formal
 

@@ -22,8 +22,12 @@ SIMPLE_TT_DIGESTS = {
     "SLVT": "19ad18731466ee90d89bc85bd7c4a0329e9956db6190f311ea1156b058019f6b",
 }
 
+# These 6T SIMPLE variants lack the per-input output timing arcs that ABC sizing requires.
+ABC_SIZING_EXCLUSIONS = ("NOR3xp33_ASAP7_6t_*", "NOR4x3f_ASAP7_6t_*",
+                         "NOR4xp25_ASAP7_6t_*", "NOR5xp2_ASAP7_6t_*")
 
-def opensta_liberty(libraries, out):
+
+def prepare_liberty(libraries, out):
     originals = {f"asap7sc6t_SIMPLE_{vt}_TT_nldm_211010.lib": digest
                  for vt, digest in SIMPLE_TT_DIGESTS.items()}
     prepared = []
@@ -37,7 +41,7 @@ def opensta_liberty(libraries, out):
                 corrected = b"\n\n  cell (NAND5xp2R_ASAP7_6t_"
                 if data.count(old) != 1:
                     raise ValueError(f"unexpected ASAP7 Liberty structure: {library}")
-                target = out / "opensta-libs" / library.name
+                target = out / "compatible-libs" / library.name
                 target.parent.mkdir(exist_ok=True)
                 target.write_bytes(data.replace(old, corrected, 1))
                 notes.append(f"{library} -> {target} (removed early library closing brace)")
@@ -46,6 +50,27 @@ def opensta_liberty(libraries, out):
     if notes:
         (out / "liberty-compat.log").write_text("\n".join(notes) + "\n", encoding="utf-8")
     return prepared
+
+
+def adder_map(libraries, primary_vt, out):
+    matches = [lib for lib in libraries
+               if lib.name.startswith(("asap7sc6t_SIMPLE_", "asap7sc7p5t_SIMPLE_"))
+               and f"_SIMPLE_{primary_vt}_TT_" in lib.name]
+    if len(matches) != 1:
+        raise ValueError(f"FA/HA mapping needs one ASAP7 {primary_vt} TT SIMPLE Liberty")
+    six_track = matches[0].name.startswith("asap7sc6t_")
+    suffix = f"ASAP7_{'6t' if six_track else '75t'}_{primary_vt[0]}"
+    fa = f"{'FAxp33' if six_track else 'FAx1'}_{suffix}"
+    ha = f"HAxp5_{suffix}"
+    library = matches[0].read_text(encoding="utf-8")
+    for cell in (fa, ha):
+        if f"cell ({cell})" not in library:
+            raise ValueError(f"missing adder cell {cell} in {matches[0]}")
+    template = ASSETS.parent / "asap7-adders.v"
+    defines = f"`define RTL_PPA_FA {fa}\n`define RTL_PPA_HA {ha}\n"
+    target = out / "asap7-adders.v"
+    target.write_text(defines + template.read_text(encoding="utf-8"), encoding="utf-8")
+    return target
 
 
 def track_library(track):

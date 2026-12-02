@@ -31,7 +31,22 @@ python3 "$flow" sim --top tb_demo --out build/asap7-gate-sim --expect PASS \
 
 ## 6-track 与 7.5-track 对比
 
-为第二组运行在 `pdk` 和 `libs` 上都加 `--track 7.5`，选择新的 PDK 和运行目录。固定 RTL、SDC、工具版本及 Vt，先比较 TT 下的映射面积和关键路径。比较物理 PPA 时，分别使用对应系列的物理视图。
+用同一套工具、RTL、SDC 和 Vt 比较两种 track。脚本在新目录内分别展开两套 PDK，保留综合和 STA 日志。结果 `comparison.json` 包含 Liberty 面积、setup/hold 的 worst slack、WNS/TNS 和单元计数。时序数值按各组 `sta.log` 的报告单位解读，无受约束路径时指标可能缺省。物理 PPA 使用各自的物理视图。
+
+```bash
+python3 "$skill_dir/scripts/asap7_compare.py" --top demo \
+  --sdc "$skill_dir/assets/demo-asap7.sdc" --out build/asap7-ab "$skill_dir/assets/demo.v"
+```
+
+## FA/HA、ICG 与 ABC
+
+- `synth --asap7-adders` 启用 carry-save 算术树和专用 FA/HA 映射。6T 使用 FAxp33，7.5T 使用 FAx1，两者在对应 Vt 下都使用 HAxp5。动态 carry-in 使用 FA，已知为零的 carry-in 使用 HA。用 `mapping.json` 核对实际实例，单独的二输入加法仍可能走 Yosys 的进位逻辑。
+- `synth --clockgate-min-ff N` 让 Yosys 在 DFF 映射前根据 Liberty 为符合条件的共享使能组插入 ICG。检查 `synth.log` 的转换数量、门级功能和 OpenSTA 的门控检查。扫描使能与 DFT 策略由项目决定。
+- `--abc-strategy default` 沿用普通映射策略。`area` 试验 ABC 面积优先映射。`speed` 配合 `--abc-delay-ps` 设定延迟目标。按综合与 STA 报告比较取舍。
+- `--abc-driver CELL --abc-load-ff N` 成对指定输入驱动和输出负载，可用于 `default` 或 `speed`。按 track 与 Vt 选当前库中的 buffer，例如 `BUFx2_ASAP7_6t_R`。负载单位为 fF。启用 ABC 尺寸优化时，6T 流程排除四个缺少完整输出时序弧的 NOR 变体。实际项目的 I/O 约束独立写在 SDC 中。
+- 6T v26 TT SIMPLE 的已知 SHA-256 匹配后，综合和 OpenSTA 读取去掉多余闭括号的副本，保留原始库、数值表和修复日志。OpenSTA 仍可能报告源库时序弧告警，检查实际分析路径。
+- `mapping.json` 给出顶层实例总数、Liberty 匹配数量、覆盖率、非 Liberty 实例和实际 Vt 使用量。综合后为零单元时，覆盖率记为 `null`。
+- 运行 `python3 "$skill_dir/scripts/asap7_mapping_smoke.py" --out build/asap7-mapping` 检查两种 track 的 FA/HA、ICG、DFF 映射、setup/hold 和门级功能。自检覆盖正负边沿、同步复位和共享使能，ICG 使用对应单元的零延时模型。
 
 ## 混合 Vt
 
@@ -42,7 +57,7 @@ asap_root=$(python3 "$flow" pdk "${vt_args[@]}" \
 python3 "$flow" libs --pdk-root "$asap_root" "${vt_args[@]}"
 ```
 
-默认 6-track 混合 Vt 列出 18 个 TT 文件。使用 `--track 7.5` 会列出 15 个 TT 文件。把所选的一整组传给综合。ABC 可从提供的组合单元中选择，映射结果取决于优化目标和库，复核各 Vt 的实例数、漏电和 setup/hold。对路后关键路径做选择性换 Vt 时，沿用项目的物理优化流程。
+6-track 混合 Vt 列出 18 个 TT 文件，7.5-track 列出 15 个。把所选库组一并传给综合和 STA。用 `synth --asap7-primary-vt RVT` 固定 DFF、ICG 和专用加法器的 Vt，同时让 ABC 从全部所选组合库选型。A/B 脚本对应选项为 `--primary-vt`。先用 RVT 建立基线，再逐个加入 LVT 或 SLVT。核对 `mapping.json` 的 Vt 实例数，并用同一 SDC 和活动比较 setup/hold 与漏电。
 
 参考 [ASU ASAP7 PDK](https://asap.asu.edu/) · [OpenROAD-flow-scripts ASAP7](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/95bfc77c9e323a71ce5b57c03cfae6a17fd098d8/flow/platforms/asap7)。
 

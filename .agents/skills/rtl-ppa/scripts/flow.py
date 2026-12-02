@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run RTL simulation, formal verification, and SKY130 or ASAP7 synthesis and STA."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import math
@@ -14,8 +15,9 @@ import sys
 import tarfile
 
 from asap7 import (
+    ABC_SIZING_EXCLUSIONS,
     DEFAULT_TRACK as ASAP7_DEFAULT_TRACK,
-    TRACKS as ASAP7_TRACKS, VTS as ASAP7_VTS, install_asap7, opensta_liberty, tt_libs,
+    TRACKS as ASAP7_TRACKS, VTS as ASAP7_VTS, adder_map, install_asap7, prepare_liberty, tt_libs,
 )
 from pdk import install as install_pdk
 from toolchain import (
@@ -42,6 +44,19 @@ def positive_int(value):
     if number <= 0:
         raise argparse.ArgumentTypeError("expected a positive integer")
     return number
+
+
+def nonnegative_float(value):
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError("expected a finite, nonnegative number")
+    return number
+
+
+def cell_name(value):
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+        raise argparse.ArgumentTypeError("expected a simple Liberty cell name")
+    return value
 
 
 def tool(*names):
@@ -146,22 +161,56 @@ def synthesize(args, out):
     env = os.environ.copy()
     env["PATH"] = f"{abc.parent}{os.pathsep}{env.get('PATH', '')}"
     check_abc(abc, args.timeout, log=out / "abc-version.log", env=env)
-    libs = [yosys_path(path) for path in args.lib]
+    libraries = prepare_liberty(args.lib, out)
+    libs = [yosys_path(path) for path in libraries]
     lib_options = " ".join(f"-liberty {lib}" for lib in libs)
     script = out / "synth.ys"
     area = out / "area.rpt"
     netlist = out / "mapped.v"
     json_netlist = out / "mapped.json"
+    library_inventory = out / "liberty-cells.json"
     delay = f" -D {args.abc_delay_ps}" if args.abc_delay_ps else ""
+    abc_options = lib_options + delay
+    if args.abc_driver:
+        constraints = out / "abc.constr"
+        constraints.write_text(f"set_driving_cell {args.abc_driver}\nset_load {args.abc_load_ff:g}\n",
+                               encoding="utf-8")
+        abc_options += f" -constr {yosys_path(constraints)}"
+        if any(lib.name.startswith("asap7sc6t_") for lib in libraries):
+            abc_options += "".join(f" -dont_use {name}" for name in ABC_SIZING_EXCLUSIONS)
+    if args.abc_strategy != "default" or args.abc_driver:
+        abc_script = out / "abc.strategy"
+        mapping = "&nf -a" if args.abc_strategy == "area" else f"&nf{delay}"
+        commands = ["strash", "&get -n", "&dch -f", mapping, "&put"]
+        if args.abc_driver:
+            commands.extend(("buffer", f"upsize{delay}", f"dnsize{delay}", "stime -p"))
+        abc_script.write_text("\n".join(commands) + "\n", encoding="utf-8")
+        abc_options += f" -script {yosys_path(abc_script)}"
+
+    synth = f"synth -top {args.top} -flatten -noabc"
+    sequential_options = lib_options
+    if args.asap7_primary_vt:
+        primary = [lib for lib in libraries if re.fullmatch(
+            rf"asap7sc(?:6t|7p5t)_SEQ_{args.asap7_primary_vt}_TT_nldm_.*\.lib", lib.name)]
+        if len(primary) != 1:
+            raise ValueError(f"expected one ASAP7 {args.asap7_primary_vt} TT SEQ Liberty")
+        sequential_options = f"-liberty {yosys_path(primary[0])}"
+    if args.asap7_adders:
+        mapper = adder_map(libraries, args.asap7_primary_vt or "RVT", out)
+        synth += f" -arith_tree -extra-map {yosys_path(mapper)}"
+    synth_steps = [synth]
+    if args.clockgate_min_ff:
+        synth_steps.append(f"clockgate {sequential_options} -min_net_size {args.clockgate_min_ff}")
     area_begin = "SKY130_FLOW_AREA_BEGIN"
     area_end = "SKY130_FLOW_AREA_END"
     script.write_text("\n".join([
         *(f"read_liberty -lib {lib}" for lib in libs),
+        f"write_json {yosys_path(library_inventory)}",
         yosys_read_verilog(args),
         f"hierarchy -check -top {args.top}",
-        f"synth -top {args.top} -flatten -noabc",
-        f"dfflibmap {lib_options}",
-        f"abc -exe yosys-abc {lib_options}{delay}",
+        *synth_steps,
+        f"dfflibmap {sequential_options}",
+        f"abc -exe yosys-abc {abc_options}",
         "clean",
         "delete t:$scopeinfo",
         "check -assert",
@@ -192,6 +241,8 @@ def synthesize(args, out):
     area.write_text("".join(report).strip() + "\n", encoding="utf-8")
     for path in (area, netlist, json_netlist):
         require_output(path)
+    write_mapping_report(args.top, json_netlist, library_inventory, out)
+    library_inventory.unlink()
     if args.functional_models:
         model_script = out / "functional-models.ys"
         models = out / "cells.functional.v"
@@ -201,6 +252,29 @@ def synthesize(args, out):
         model_script.write_text("\n".join(commands) + "\n", encoding="utf-8")
         run([yosys, "-s", model_script], out / "functional-models.log", args.timeout)
         require_output(models)
+
+
+def write_mapping_report(top, netlist, inventory, out):
+    cells = json.loads(netlist.read_text(encoding="utf-8"))["modules"][top]["cells"]
+    library_cells = json.loads(inventory.read_text(encoding="utf-8"))["modules"]
+    counts = Counter(cell["type"] for cell in cells.values())
+    unmapped = {name: count for name, count in counts.items() if name not in library_cells}
+    total = sum(counts.values())
+    mapped = total - sum(unmapped.values())
+    vt_counts = Counter()
+    for name, count in counts.items():
+        vt = re.search(r"_ASAP7_(?:6t|75t)_([RLS])$", name)
+        if vt:
+            vt_counts[{"R": "RVT", "L": "LVT", "S": "SLVT"}[vt[1]]] += count
+    report = {
+        "total_instances": total,
+        "liberty_mapped_instances": mapped,
+        "coverage_percent": 100 * mapped / total if total else None,
+        "cell_counts": dict(sorted(counts.items())),
+        "non_liberty_cell_counts": dict(sorted(unmapped.items())),
+        "asap7_vt_counts": dict(sorted(vt_counts.items())),
+    }
+    (out / "mapping.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 def verify_formal(args, out):
@@ -282,7 +356,7 @@ def analyze(args, out):
         "SKY130_FLOW_SCOPE": args.scope,
         "SKY130_FLOW_POWER": int(power_only or args.power or activity is not None),
     }
-    libraries = opensta_liberty(args.lib, out)
+    libraries = prepare_liberty(args.lib, out)
     variables.update({f"SKY130_FLOW_LIB_{index}": path for index, path in enumerate(libraries)})
     env = os.environ.copy()
     env.update({key: str(value) if value is not None else "" for key, value in variables.items()})
@@ -351,6 +425,14 @@ def main():
     synth.add_argument("--lib", action="append", required=True, type=input_file,
                       help="Liberty file, repeat for library families at the same corner")
     synth.add_argument("--abc-delay-ps", type=positive_int)
+    synth.add_argument("--abc-strategy", choices=("default", "area", "speed"), default="default")
+    synth.add_argument("--abc-driver", type=cell_name, help="ABC primary-input driving cell")
+    synth.add_argument("--abc-load-ff", type=nonnegative_float, help="ABC primary-output load in fF")
+    synth.add_argument("--asap7-adders", action="store_true", help="map ASAP7 carry-save FA/HA cells")
+    synth.add_argument("--asap7-primary-vt", choices=ASAP7_VTS,
+                       help="restrict ASAP7 DFF, ICG and dedicated adder mapping to this Vt")
+    synth.add_argument("--clockgate-min-ff", type=positive_int,
+                       help="enable Liberty ICG inference for groups of at least this many flops")
     synth.add_argument("--functional-models", action="store_true",
                        help="emit zero-delay Verilog cell behavior from the selected Liberty files")
     formal.add_argument("--mode", choices=["bmc", "prove"], default="bmc",
@@ -393,6 +475,12 @@ def main():
         sim.error("supply source files or --filelist")
     if args.step == "synth" and any(lib.suffix != ".lib" for lib in args.lib):
         synth.error("use an uncompressed Liberty .lib file")
+    if args.step == "synth" and bool(args.abc_driver) != (args.abc_load_ff is not None):
+        synth.error("supply --abc-driver and --abc-load-ff together")
+    if args.step == "synth" and args.abc_strategy == "area" and (args.abc_delay_ps or args.abc_driver):
+        synth.error("--abc-strategy area is incompatible with ABC delay and driver/load constraints")
+    if args.step == "synth" and args.abc_strategy == "speed" and not args.abc_delay_ps:
+        synth.error("--abc-strategy speed requires --abc-delay-ps")
     if args.step == "sta" and bool(args.activity_vcd or args.activity_saif) != bool(args.scope):
         sta.error("supply --scope together with --activity-vcd or --activity-saif")
 

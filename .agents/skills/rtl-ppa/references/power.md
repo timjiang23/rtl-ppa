@@ -23,7 +23,7 @@ python3 "$flow" power --top top \
 
 按实际仿真层次设置 `--scope`，用斜杠分隔。SAIF 用 `--activity-saif activity.saif` 替换 VCD 参数。两种输入均支持 gzip 压缩。若只做无布线寄生的预估，可省略 `--spef`，报告会注明。
 
-加载随技能提供的 6-track v26 TT SIMPLE 时，OpenSTA 使用经过 SHA-256 匹配的兼容副本，去掉原文件最后一个单元之前多余的闭括号。功耗和时序表保持原值，当前运行的 `liberty-compat.log` 记录输入和副本路径。
+加载随技能提供的 6-track v26 TT SIMPLE 时，综合与 OpenSTA 使用经过 SHA-256 匹配的兼容副本，去掉原文件最后一个单元之前多余的闭括号。功耗和时序表保持原值，当前运行的 `liberty-compat.log` 记录输入和副本路径。
 
 ## 离线自检
 
