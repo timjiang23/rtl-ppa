@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Combinational or bounded single-clock equivalence for RTL or mapped netlists."""
+"""Combinational or bounded single-clock equivalence between original and revised RTL."""
 import argparse
 import json
 from pathlib import Path
@@ -16,8 +16,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--top", required=True, type=module_name)
     parser.add_argument("--gold", action="append", required=True, type=input_file)
-    parser.add_argument("--gate", action="append", required=True, type=input_file)
-    parser.add_argument("--models", action="append", default=[], type=input_file)
+    parser.add_argument("--revised", action="append", required=True, type=input_file)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--timeout", type=positive_int, default=300)
     parser.add_argument("--cycles", type=positive_int)
@@ -42,7 +41,7 @@ def main():
         return seconds
 
     commands = []
-    for label, sources in (("gold", args.gold), ("gate", args.models + args.gate)):
+    for label, sources in (("gold", args.gold), ("gate", args.revised)):
         commands.extend([
             "read_verilog -sv " + " ".join(map(yosys_path, sources)),
             f"hierarchy -check -top {args.top}", "proc", "flatten", "opt", "memory_map", "opt",
@@ -105,7 +104,8 @@ def main():
         state, reason = "TIMEOUT", "tool timed out"
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         reason = str(error)
-    (out / "equivalence.json").write_text(json.dumps({"status": state, "reason": reason}, indent=2) + "\n")
+    (out / "equivalence.json").write_text(json.dumps({"status": state, "reason": reason,
+                                                       "scope": "sequential_bounded" if args.cycles else "combinational"}, indent=2) + "\n")
     print(f"{state}: {reason}")
     return 0 if state in ("PROVEN", "BOUNDED_PASS") else 1
 

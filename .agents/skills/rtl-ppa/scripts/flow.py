@@ -170,8 +170,13 @@ def synthesize(args, out):
             abc_options += "".join(f" -dont_use {name}" for name in ABC_SIZING_EXCLUSIONS)
     if args.abc_strategy != "default" or args.abc_driver:
         abc_script = out / "abc.strategy"
-        mapping = "&nf -a" if args.abc_strategy == "area" else f"&nf{delay}"
-        commands = ["strash", "&get -n", "&dch -f", mapping, "&put"]
+        if args.abc_strategy == "area":
+            commands = ["strash", "&get -n", "&dch -f", "&nf -a", "&put"]
+        elif args.abc_strategy == "speed":
+            commands = ["strash", "&get -n", "&st", "&syn2", "&if -g -K 6",
+                        "&synch2", f"&nf{delay}", "&put"]
+        else:
+            commands = ["strash", "&get -n", "&dch -f", f"&nf{delay}", "&put"]
         if args.abc_driver:
             commands.extend(("buffer", f"upsize{delay}", f"dnsize{delay}", "stime -p"))
         abc_script.write_text("\n".join(commands) + "\n", encoding="utf-8")
@@ -190,9 +195,8 @@ def synthesize(args, out):
         if not any(re.search(rf"\bcell\s*\(\s*[\"]?{re.escape(args.abc_driver)}[\"]?\s*\)",
                              lib.read_text(encoding="utf-8", errors="replace")) for lib in libraries):
             raise ValueError(f"ABC driving cell {args.abc_driver} not found in selected Liberty files")
-    if args.asap7_adders:
-        mapper = adder_map(libraries, args.asap7_primary_vt or "RVT", out)
-        synth += f" -arith_tree -extra-map {yosys_path(mapper)}"
+    if args.arith_tree:
+        synth += " -arith_tree"
     experimental = args.adder_arch != "default" or args.mul_arch != "default"
     if args.adder_arch not in ("default", "brent-kung"):
         synth += f" -extra-map +/choices/{args.adder_arch}.v"
@@ -211,6 +215,10 @@ def synthesize(args, out):
     coarse = out / "coarse.json"
     synth_steps = [f"{synth} -run begin:fine", f"write_json {yosys_path(coarse)}",
                    f"{synth} -run fine:"]
+    if args.asap7_adders:
+        mapper = adder_map(libraries, args.asap7_primary_vt or "RVT", out)
+        synth_steps.extend(("opt -purge", "extract_fa", f"techmap -map {yosys_path(mapper)}",
+                            "techmap", "opt -fast -purge"))
     if args.clockgate_min_ff:
         synth_steps.append(f"clockgate {sequential_options}{exclusions} -min_net_size {args.clockgate_min_ff}")
     frontend = [*(f"read_liberty -lib {lib}" for lib in libs),
@@ -258,7 +266,8 @@ def synthesize(args, out):
     (out / "arithmetic.json").write_text(json.dumps({
         "requested_adder": args.adder_arch, "requested_multiplier": args.mul_arch,
         "observed_prefix_template": adder if adder_used else None,
-        "booth_log_evidence": booth_used, "coarse_operators": operators,
+        "booth_log_evidence": booth_used, "arith_tree": args.arith_tree,
+        "native_fa_ha": args.asap7_adders, "coarse_operators": operators,
     }, indent=2) + "\n")
     if experimental and args.adder_arch != "default" and not adder_used:
         raise ValueError(f"{adder}: no matching carry template used; see {log}")
@@ -481,7 +490,8 @@ def main():
     synth.add_argument("--abc-strategy", choices=("default", "area", "speed"), default="default")
     synth.add_argument("--abc-driver", type=cell_name, help="ABC primary-input driving cell")
     synth.add_argument("--abc-load-ff", type=nonnegative_float, help="ABC primary-output load in fF")
-    synth.add_argument("--asap7-adders", action="store_true", help="map ASAP7 carry-save FA/HA cells")
+    synth.add_argument("--arith-tree", action="store_true", help="use Yosys arithmetic tree lowering")
+    synth.add_argument("--asap7-adders", action="store_true", help="extract and map native ASAP7 FA/HA cells")
     synth.add_argument("--asap7-primary-vt", choices=ASAP7_VTS,
                        help="restrict ASAP7 DFF, ICG and dedicated adder mapping to this Vt")
     synth.add_argument("--clockgate-min-ff", type=positive_int,

@@ -1,5 +1,7 @@
 # rtl-ppa P0 验收记录
 
+旧 P0 实验保留在下方供追溯。当前策略和验收见 [ORFS 综合更新](ORFS-BENCHMARK.md)。综合候选排名现已独立于形式验证。
+
 基线：GitHub main `b0c54e7bb7b638c346c9613ca9770883acbea26d`。工作分支：`p0-synthesis`。环境：Debian 13 x86-64，Icarus 12.0，Yosys 0.66，配套 ABC（2026-07-09 构建），OpenSTA 3.2.0。
 
 ## 交付状态

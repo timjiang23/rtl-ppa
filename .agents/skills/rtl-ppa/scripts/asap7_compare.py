@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--vt", action="append", choices=VTS)
     parser.add_argument("--primary-vt", choices=VTS)
+    parser.add_argument("--arith-tree", action="store_true")
     parser.add_argument("--asap7-adders", action="store_true")
     parser.add_argument("--clockgate-min-ff", type=positive_int)
     parser.add_argument("--abc-strategy", choices=("default", "area", "speed"), default="default")
@@ -49,6 +50,8 @@ def main():
         for value in values:
             if value is not None:
                 options.extend((flag, str(value)))
+    if args.arith_tree:
+        options.append("--arith-tree")
     if args.asap7_adders:
         options.append("--asap7-adders")
     if args.functional_models:

@@ -20,7 +20,8 @@ def presets(profile, delay):
                   ("speed", ["--abc-strategy", "speed", "--abc-delay-ps", str(delay)])]
     if profile != "quick":
         candidates.extend((arch, ["--adder-arch", arch]) for arch in ("han-carlson", "kogge-stone", "sklansky"))
-        candidates.extend([("native-fa-ha", ["--asap7-adders"]),
+        candidates.extend([("arith-tree", ["--arith-tree"]),
+                           ("native-fa-ha", ["--asap7-adders"]),
                            ("clock-gating", ["--clockgate-min-ff", "4"])])
     if profile == "exhaustive":
         candidates.extend((f"{arch}-speed", ["--adder-arch", arch, "--abc-strategy", "speed",
@@ -42,7 +43,7 @@ def dominates(a, b):
 
 def has_timing_metrics(row):
     return (row["status"] == "COMPLETE" and row.get("area") is not None
-            and row.get("coverage_percent") == 100 and row.get("time_unit")
+            and row.get("coverage_percent") == 100 and row.get("liberty_audit_ok") and row.get("time_unit")
             and row.get("capacitance_unit")
             and "worst_slack_max" in row and "worst_slack_min" in row)
 
@@ -52,26 +53,6 @@ def meets_targets(row, args):
             and row["worst_slack_max"] >= args.min_setup_slack
             and row["worst_slack_min"] >= args.min_hold_slack
             and (args.area_budget is None or row["area"] <= args.area_budget))
-
-
-def proof_priority(jobs, area_budget):
-    """Baseline and workload runs stay visible, then favor useful measured trade-offs."""
-    fixed = [job for job in jobs if job[0]["candidate"].startswith("baseline-") or job[0]["power"] is not None]
-    pending = [job for job in jobs if job not in fixed and has_timing_metrics(job[0])]
-    feasible = [job for job in pending if min(job[0]["worst_slack_max"], job[0]["worst_slack_min"]) >= 0]
-    preferred = []
-    within_area = [job for job in pending if area_budget is not None and job[0]["area"] <= area_budget]
-    if within_area:
-        preferred.append(max(within_area, key=lambda job: job[0]["worst_slack_max"]))
-    if feasible:
-        preferred.extend((max(feasible, key=lambda job: job[0]["worst_slack_max"]),
-                          min(feasible, key=lambda job: timing_cost(job[0]))))
-    front = [job for job in pending if not any(dominates(other[0], job[0]) for other in pending)]
-    ranked = fixed + preferred + sorted(front, key=lambda job: timing_cost(job[0])) + pending
-    unique = {}
-    for job in ranked:
-        unique.setdefault(job[0]["candidate"], job)
-    return list(unique.values())
 
 
 def fingerprint(*paths):
@@ -84,9 +65,6 @@ def main():
     parser.add_argument("--track", action="append", choices=TRACKS)
     parser.add_argument("--vt", action="append", choices=VTS)
     parser.add_argument("--primary-vt", choices=VTS)
-    parser.add_argument("--formal-cycles", type=positive_int)
-    parser.add_argument("--clock", type=module_name)
-    parser.add_argument("--reset", type=module_name)
     parser.add_argument("--top", type=module_name, required=True)
     parser.add_argument("--sdc", type=input_file, required=True)
     parser.add_argument("--timeout", type=positive_int, default=300)
@@ -99,9 +77,6 @@ def main():
                         help="focused setup slack target in OpenSTA report units")
     parser.add_argument("--min-hold-slack", type=nonnegative_float,
                         help="focused hold slack target in OpenSTA report units")
-    parser.add_argument("--formal-limit", type=positive_int,
-                        help="maximum unique formal runs per track, including the baseline")
-    parser.add_argument("--formal-timeout", type=positive_int, help="total seconds per equivalence run")
     parser.add_argument("--activity-manifest", type=input_file,
                         help="JSON declaring a common workload/window and per-candidate gate activity")
     parser.add_argument("--out", type=Path, required=True)
@@ -118,10 +93,6 @@ def main():
         parser.error("focused uses ABC Area without driver/load; omit --delay-ps")
     args.min_setup_slack = args.min_setup_slack or 0
     args.min_hold_slack = args.min_hold_slack or 0
-    if any((args.formal_cycles, args.clock, args.reset)) and not (
-            args.formal_cycles and args.formal_cycles >= 2 and args.clock and args.reset
-            and args.clock != args.reset):
-        parser.error("provide --formal-cycles (at least 2), --clock and a distinct --reset together")
     activity = json.loads(args.activity_manifest.read_text()) if args.activity_manifest else None
     if activity and not all(activity.get(key) for key in ("workload", "window", "candidates")):
         parser.error("activity manifest needs workload, window and candidates")
@@ -138,12 +109,12 @@ def main():
     vts = list(dict.fromkeys(args.vt or ["RVT"]))
     rows = []
 
-    def execute(script, directory, arguments, timeout=None):
+    def execute(script, directory, arguments):
         log_path = directory / f"{script.stem}-{arguments[0]}.log"
         try:
             with log_path.open("w") as log:
                 result = subprocess.run([sys.executable, script, *arguments], stdout=log,
-                                        stderr=subprocess.STDOUT, timeout=(timeout or args.timeout) + 10)
+                                        stderr=subprocess.STDOUT, timeout=args.timeout + 10)
         except subprocess.TimeoutExpired:
             return "TIMEOUT"
         if result.returncode == 0:
@@ -168,7 +139,6 @@ def main():
         common = ["--top", args.top, "--timeout", str(args.timeout)]
         for lib in libs:
             common.extend(("--lib", lib))
-        proof_jobs = []
         sta_cache = {}
         baseline = None
         for name, options in [("baseline", []), *plan]:
@@ -177,10 +147,10 @@ def main():
             group = f"{name}-{track}"
             folder = (out / ("baseline" if name == "baseline" else "candidates")) / group
             folder.mkdir(parents=True)
-            synth, sta, equiv = (folder / step for step in ("synth", "sta", "equivalence"))
+            synth, sta = folder / "synth", folder / "sta"
             start = time.monotonic()
             row = {"candidate": group, "track": track, "vt": vts, "options": options,
-                   "formal": "NOT_RUN", "power": None}
+                   "power": None}
             flags = ["--asap7-primary-vt", args.primary_vt] if args.primary_vt else []
             for pattern in args.dont_use:
                 flags.extend(("--dont-use", pattern))
@@ -189,7 +159,7 @@ def main():
                 driver = f"BUFx{args.abc_driver_strength}_ASAP7_{height}_{VT_TAGS[args.primary_vt or vts[0]]}"
                 flags.extend(("--abc-driver", driver, "--abc-load-ff", str(args.abc_load_ff)))
             row["options"] = flags + options
-            status = execute(flow, folder, ["synth", *common, "--functional-models", "--out", synth,
+            status = execute(flow, folder, ["synth", *common, "--out", synth,
                                             *flags, *options, *args.sources])
             if status != "COMPLETE":
                 row["status"] = f"SYNTH_{status}"
@@ -216,11 +186,6 @@ def main():
                             row[f"{label}_met"] = slack >= 0 if slack is not None else None
                     if row["status"] == "COMPLETE" and "--clockgate-min-ff" in options and not row["arithmetic_cells"]["ICG"]:
                         row["status"] = "NO_ELIGIBLE_CLOCK_GATES"
-                    if row["status"] == "COMPLETE":
-                        if not focused or meets_targets(row, args):
-                            proof_jobs.append((row, folder, synth, equiv))
-                        else:
-                            row["formal_reason"] = "outside focused PPA targets"
                     entry = activity["candidates"].get(group) if activity else None
                     if entry:
                         kind = entry.get("format")
@@ -253,38 +218,7 @@ def main():
                         row["exploration_decision"] = "TRY_ABC"
             rows.append(row)
 
-        proof_cache = {}
-        formal_runs = 0
-        formal_timeout = args.formal_timeout or args.timeout
-        if args.formal_limit is not None:
-            proof_jobs = proof_priority(proof_jobs, args.area_budget)
-        for row, folder, synth, equiv in proof_jobs:
-            key = fingerprint(synth / "mapped.v", synth / "cells.functional.v")
-            if key in proof_cache:
-                row["formal"], row["formal_reused_from"] = proof_cache[key]
-                continue
-            if args.formal_limit is not None and formal_runs >= args.formal_limit:
-                row["formal_reason"] = "proof budget exhausted"
-                continue
-            formal_runs += 1
-            command = ["--top", args.top, "--gate", synth / "mapped.v", "--out", equiv,
-                       "--models", synth / "cells.functional.v", "--timeout", str(formal_timeout)]
-            if args.formal_cycles:
-                command.extend(("--cycles", str(args.formal_cycles), "--clock", args.clock,
-                                "--reset", args.reset))
-            for src in args.sources:
-                command.extend(("--gold", src))
-            started = time.monotonic()
-            proof = execute(scripts / "equivalence.py", folder, command, timeout=formal_timeout)
-            result = equiv / "equivalence.json"
-            row["formal"] = json.loads(result.read_text())["status"] if result.is_file() else (
-                "TIMEOUT" if proof == "TIMEOUT" else "UNKNOWN")
-            row["formal_runtime_s"] = round(time.monotonic() - started, 3)
-            row["runtime_s"] = round(row["runtime_s"] + row["formal_runtime_s"], 3)
-            proof_cache[key] = (row["formal"], row["candidate"])
-
-    valid = [r for r in rows if has_timing_metrics(r) and r["formal"] == "PROVEN"
-             and (not focused or r["targets_met"])]
+    valid = [r for r in rows if has_timing_metrics(r) and (not focused or r["targets_met"])]
     fronts = {}
     for track in tracks:
         group = [r for r in valid if r["track"] == track]
@@ -299,14 +233,7 @@ def main():
             b_cost = (*timing_cost(b), b["power"]["total"])
             return all(x <= y for x, y in zip(a_cost, b_cost)) and a_cost != b_cost
         power_feasible = [r for r in feasible if r["power"] is not None]
-        provisional = [r for r in rows if r["track"] == track and has_timing_metrics(r)
-                       and r["formal"] in ("PROVEN", "BOUNDED_PASS", "NOT_RUN", "UNKNOWN", "TIMEOUT")]
-        provisional_units = {(r["time_unit"], r["capacitance_unit"]) for r in provisional}
-        if len(provisional_units) != 1:
-            provisional = []
         fronts[track] = {
-            "provisional_front": [r["candidate"] for r in provisional
-                                  if not any(dominates(other, r) for other in provisional)],
             **({"focused_recommendation": min(group, key=timing_cost)["candidate"] if group else None}
                if focused else {}),
             "front": [r["candidate"] for r in group if not any(dominates(other, r) for other in group)],
@@ -319,8 +246,8 @@ def main():
         }
     (out / "summary.json").write_text(json.dumps(rows, indent=2) + "\n")
     (out / "pareto.json").write_text(json.dumps(fronts, indent=2) + "\n")
-    fields = ["candidate", "status", "formal", "area", "worst_slack_max", "worst_slack_min", "runtime_s",
-              "setup_met", "hold_met", "formal_runtime_s", "formal_reused_from", "sta_reused_from"]
+    fields = ["candidate", "status", "area", "worst_slack_max", "worst_slack_min", "runtime_s",
+              "setup_met", "hold_met", "sta_reused_from"]
     if focused:
         fields += ["targets_met", "exploration_decision"]
         (out / "targets.json").write_text(json.dumps({

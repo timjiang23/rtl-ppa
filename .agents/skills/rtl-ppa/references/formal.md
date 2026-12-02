@@ -17,19 +17,15 @@
 3. 用可达性覆盖确认存在合法轨迹，并覆盖每条关键断言的使能条件。检查 `assume` 是否相互矛盾、复位是否能退出、valid 是否能到达。对于关键属性，用刻意破坏的 DUT 或断言检验能否得到反例。
 4. 运行 SAT，保留 `inputs.json`、`version.log`、`formal.ys`、`formal.log` 和可用的 `counterexample.vcd`。记录顶层、深度、初始状态和假设。BMC PASS 表示指定步数内无反例。归纳 PASS 表示在当前模型与假设下，基例和归纳步均通过。将归纳深度耗尽、超时和模型错误视为未得到结论。用日志区分基例反例和从任意状态开始的归纳步失败。
 
-## 等价验证用于 PPA
+## 验证 RTL 优化
 
-- 固定基线版本，使用相同的参数、输入、时钟和复位实例化 gold 和 candidate；给冲突的模块改名或沿用项目的独立读入脚本。复位和预热满足契约后，逐拍比较对应输出。对 ready/valid 接口检查握手和有效数据，包括背压等边界。
-- 若优化改变流水级数，按已定义的固定延迟对齐 valid 和 payload，或按事务顺序建模。明确吞吐率和外部接口变化。对于初始化不定或含 don't-care 的比较，先确认等价定义与 X 语义。
-- 使用 EQY 时，分别在 `[gold]` 和 `[gate]` 脚本中读入两版设计并对齐顶层。运行 `eqy -d build/equiv compare.eqy`，确认所有需证明分区的结果。RTL 对门级网表需要提供实际的单元功能模型，并检查未解析单元和黑盒。若沿用 `equiv_make` 流程，以 `equiv_status -assert` 检查剩余等价点。仅用 `equiv_induct` 时，还需单独建立初始同步条件。
-- 在报告中附上属性、等价结论和边界，再比较两版 Yosys 面积与 OpenSTA 时序。
+```bash
+python3 "$skill_dir/scripts/equivalence.py" --top TOP --gold original.v --revised revised.v --out build/eq
+```
 
-参考 [Yosys SAT 命令](https://yosyshq.readthedocs.io/projects/yosys/en/v0.57/cmd/index_formal.html) · [SymbiYosys Formal Verilog](https://yosyshq.readthedocs.io/projects/sby/en/latest/verilog.html) · [EQY 配置格式](https://yosyshq.readthedocs.io/projects/eqy/en/latest/config.html)。
+- 组合等价可对定义的输入证明无反例，成功标为 `PROVEN`。重复 `--gold` 和 `--revised` 可以提供多个 RTL 文件。
+- 同周期时序等价可加 `--cycles N --clock clk --reset rst`，适用于单一直接正边沿时钟与同步高有效复位。第 1 步置复位，逐周期比较，成功标为 `BOUNDED_PASS`。需要无界证明时，用专门的 RTL harness 建立初态、归纳不变量和接口假设，再尝试 `flow.py formal --mode prove`。
+- 延迟对齐由 RTL harness 描述。共享输入，按确定的拍差延迟较早一侧的数据和 valid，再只对有效交易比较。遇到停顿和背压时，应按协议建模事务。用 `formal --mode bmc` 检查指定深度，或用 `--mode prove` 尝试时序归纳。即便延迟已对齐，有界通过也只覆盖给定深度。
+- 综合候选只改变实现策略。技术映射正确性使用开发回归中的门级仿真检查，例如 Booth 穷举、FA/HA 极性和 ICG 使能行为。
 
-## 综合后组合等价
-
-`scripts/equivalence.py --top TOP --gold rtl.v --gate mapped.v --models cells.functional.v --out RUN`。重复 `--gold`、`--gate`、`--models` 提供多个文件。用综合同次导出的功能模型。RTL 对 RTL 时省略 `--models`。当前组合 SAT miter 可返回 PROVEN、FAIL、UNKNOWN、TIMEOUT 或 UNSUPPORTED。包含触发器、ICG、锁存器或无法展开的 Macro 时需要项目的时钟及复位证明；现有门级回归提供独立证据。
-
-对单一正边沿、直接连到顶层时钟且具备同步高有效复位的设计，可加 `--cycles N --clock clk --reset rst`。第 1 步置复位，随后逐步比较，从任意二值初态启动。成功标为 BOUNDED_PASS。有界证据不进入默认正式推荐。
-
-独立等价命令把经检查的 miter 写为 RTLIL，再让 SAT 直接加载它。准备命令和日志在 `prepare.ys`／`prepare.log`，求解命令和日志在 `equivalence.ys`／`equivalence.log`。单一 `--timeout` 覆盖两阶段。
+等价脚本将已检查的 miter 写入 RTLIL。准备与求解分别记录在 `prepare.log` 和 `equivalence.log`；一个 `--timeout` 覆盖两阶段。

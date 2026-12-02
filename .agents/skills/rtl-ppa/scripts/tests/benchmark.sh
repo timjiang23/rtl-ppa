@@ -20,6 +20,18 @@ for track in 6 7.5; do
   run="$out/datapath/track-$track"
   python3 "$flow" sim --top tb --out "$run/gate-sim" --expect PASS \
     "$run/synth/cells.functional.v" "$run/synth/mapped.v" "$bench/tb.sv"
+  python3 - "$run/synth/mapped.json" <<'PYCODE'
+import json
+import sys
+
+with open(sys.argv[1]) as stream:
+    cells = json.load(stream)["modules"]["datapath"]["cells"]
+adders = [c for c in cells.values() if c["type"].startswith(("FAx", "HAx"))]
+assert any(c["type"].startswith("FAx") for c in adders)
+assert any(c["type"].startswith("HAx") for c in adders)
+assert not any(isinstance(bit, str) for c in adders for pin in ("A", "B", "CI")
+               for bit in c["connections"].get(pin, []))
+PYCODE
   paths="$(python3 "$flow" libs --track "$track" --pdk-root "$run/pdk")"
   mapfile -t libraries <<< "$paths"
   options=()
@@ -30,14 +42,13 @@ for track in 6 7.5; do
     candidate="$run/$mode"
     python3 "$flow" synth --top "$target" --mul-arch "$mode" --functional-models \
       --out "$candidate" "${options[@]}" "$bench/datapath.v"
-    python3 "$skill/scripts/equivalence.py" --top "$target" --gold "$bench/datapath.v" \
-      --gate "$candidate/mapped.v" --models "$candidate/cells.functional.v" --out "$candidate/equiv"
+    python3 "$flow" sim --top "tb_$target" --expect PASS --out "$candidate/gate-sim" \
+      "$candidate/cells.functional.v" "$candidate/mapped.v" "$bench/cell_tests.sv"
   done
   reset_run="$run/reset"
   python3 "$flow" synth --top register_reset --functional-models --out "$reset_run"     "${options[@]}" "$bench/datapath.v"
-  python3 "$skill/scripts/equivalence.py" --top register_reset --gold "$bench/datapath.v" \
-    --gate "$reset_run/mapped.v" --models "$reset_run/cells.functional.v" \
-    --clock clk --reset rst --cycles 8 --out "$reset_run/equiv"
+  python3 "$flow" sim --top tb_register_reset --expect PASS --out "$reset_run/gate-sim" \
+    "$reset_run/cells.functional.v" "$reset_run/mapped.v" "$bench/cell_tests.sv"
   memory_run="$run/memory"
   if python3 "$flow" synth --top register_array --reject-large-memory --large-memory-bits 32 \
        --out "$memory_run" "${options[@]}" "$bench/datapath.v"; then

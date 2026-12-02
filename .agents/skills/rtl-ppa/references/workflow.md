@@ -32,3 +32,5 @@
 综合在粗粒度阶段输出 `memory.json` 和 `memory.rpt`。用 `--large-memory-bits N` 调整告警。报告记录逻辑容量、读写端口、时钟连线 ID、读延迟、碰撞 mask 和写使能分组。memory_map 之后的面积无法可靠归因时写为 N/A。未知 Macro 由 `mapping.json` 标出，探索报告将不完整的总面积标为空值。
 
 加上 `--reject-large-memory` 可先运行粗粒度检查，在达到阈值时停止于 `memory_map` 之前。建议先看项目是否提供适用的 SRAM Macro。
+
+每次综合、STA 和功耗生成 `liberty-audit.json`，记录原始和实际使用的 Liberty 哈希与可读出的单位。候选排名检查综合与 STA 的实际库序列、单位冲突、映射覆盖与有效的 setup／hold 约束。

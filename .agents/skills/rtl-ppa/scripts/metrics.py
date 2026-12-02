@@ -4,6 +4,13 @@ import re
 
 
 def collect(synth, sta):
+    audits = [synth / "liberty-audit.json", sta / "liberty-audit.json"]
+    audit_ok = True
+    if all(path.is_file() for path in audits):
+        synthesis, timing_audit = (json.loads(path.read_text()) for path in audits)
+        audit_ok = (not synthesis["unit_conflicts"] and not timing_audit["unit_conflicts"]
+                    and [lib["effective_sha256"] for lib in synthesis["libraries"]]
+                    == [lib["effective_sha256"] for lib in timing_audit["libraries"]])
     mapping = json.loads((synth / "mapping.json").read_text())
     area_text = (synth / "area.rpt").read_text()
     number = r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
@@ -26,6 +33,7 @@ def collect(synth, sta):
     return {
         "area": float(area[1]) if full_area else None,
         "area_complete": full_area,
+        "liberty_audit_ok": audit_ok,
         "missing_positive_area_cells": sorted(set(mapping["cell_counts"]) - set(known)),
         "sequential_area_asap7_rounded": sequential if full_area else None,
         "combinational_area_asap7_rounded": sum(known.values()) - sequential if full_area else None,

@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import tempfile
 
 from flow_files import check_files, copy_notices, extract_bundle, verify_sha256
@@ -33,23 +34,42 @@ def prepare_liberty(libraries, out):
                  for vt, digest in SIMPLE_TT_DIGESTS.items()}
     prepared = []
     notes = []
+    audit = []
     for library in libraries:
+        data = library.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        entry = {"source": str(library), "source_sha256": digest}
         expected = originals.get(library.name)
-        if expected is not None:
-            data = library.read_bytes()
-            if hashlib.sha256(data).hexdigest() == expected:
-                old = b"\n}\n\n  cell (NAND5xp2R_ASAP7_6t_"
-                corrected = b"\n\n  cell (NAND5xp2R_ASAP7_6t_"
-                if data.count(old) != 1:
-                    raise ValueError(f"unexpected ASAP7 Liberty structure: {library}")
-                target = out / "compatible-libs" / library.name
-                target.parent.mkdir(exist_ok=True)
-                target.write_bytes(data.replace(old, corrected, 1))
-                notes.append(f"{library} -> {target} (removed early library closing brace)")
-                library = target
+        if expected is not None and digest == expected:
+            old = b"\n}\n\n  cell (NAND5xp2R_ASAP7_6t_"
+            corrected = b"\n\n  cell (NAND5xp2R_ASAP7_6t_"
+            if data.count(old) != 1:
+                raise ValueError(f"unexpected ASAP7 Liberty structure: {library}")
+            target = out / "compatible-libs" / library.name
+            target.parent.mkdir(exist_ok=True)
+            data = data.replace(old, corrected, 1)
+            target.write_bytes(data)
+            notes.append(f"{library} -> {target} (removed early library closing brace)")
+            library = target
+        header = data.splitlines()[:200]
+        metadata = {}
+        for line in header:
+            unit = re.search(rb'\b(time_unit|voltage_unit)\s*:\s*"([^"]+)"', line)
+            capacitance = re.search(rb'\bcapacitive_load_unit\s*\(([^)]+)\)', line)
+            if unit:
+                metadata[unit[1].decode()] = unit[2].decode()
+            if capacitance:
+                metadata["capacitance_unit"] = re.sub(rb'\s+', b'', capacitance[1]).decode()
+        entry.update(effective_file=str(library), effective_sha256=hashlib.sha256(data).hexdigest(),
+                     **metadata)
+        audit.append(entry)
         prepared.append(library)
     if notes:
         (out / "liberty-compat.log").write_text("\n".join(notes) + "\n", encoding="utf-8")
+    conflicts = [unit for unit in ("time_unit", "capacitance_unit", "voltage_unit")
+                 if len({entry[unit] for entry in audit if unit in entry}) > 1]
+    (out / "liberty-audit.json").write_text(json.dumps(
+        {"libraries": audit, "unit_conflicts": conflicts}, indent=2) + "\n", encoding="utf-8")
     return prepared
 
 

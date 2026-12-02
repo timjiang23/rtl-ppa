@@ -22,9 +22,13 @@ source "$PWD/build/rtl-ppa-tools/activate.sh"
 skill=.agents/skills/rtl-ppa
 bench="$skill/assets/p0-bench"
 python3 "$skill/scripts/sweep.py" --profile focused --track 6 \
-  --top prefix_odd --min-setup-slack 980 --area-budget 6.7 --formal-timeout 30 \
+  --top prefix_odd --min-setup-slack 980 --area-budget 6.7 \
   --sdc "$bench/virtual.sdc" \
   --out build/prefix-sweep "$bench/datapath.v"
 ```
 
 [算术架构、等价验证和候选筛选](.agents/skills/rtl-ppa/references/exploration.md)
+
+综合策略候选共享同一份 RTL。优化前后 RTL 的等价验证用独立的 `equivalence.py` 或 RTL harness。
+
+[ORFS 对照与双 track 控制变量实验](ORFS-BENCHMARK.md)

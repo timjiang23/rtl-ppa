@@ -40,9 +40,9 @@ python3 "$skill_dir/scripts/asap7_compare.py" --top demo \
 
 ## FA/HA、ICG 与 ABC
 
-- `synth --asap7-adders` 启用 carry-save 算术树和专用 FA/HA 映射。6T 使用 FAxp33，7.5T 使用 FAx1，两者在对应 Vt 下都使用 HAxp5。动态 carry-in 使用 FA，已知为零的 carry-in 使用 HA。用 `mapping.json` 核对实际实例，单独的二输入加法仍可能走 Yosys 的进位逻辑。
+- `synth --arith-tree` 单独启用 Yosys 粗粒度算术树。独立的 `--asap7-adders` 在通用门优化后提取 FA/HA，再映射到 6T 的 FAxp33 或 7.5T 的 FAx1，以及对应 Vt 的 HAxp5。对含常数的位片先简化，普通两输入加法仍可能保留前缀网络。用 `mapping.json` 核对实际实例。
 - `synth --clockgate-min-ff N` 让 Yosys 在 DFF 映射前根据 Liberty 为符合条件的共享使能组插入 ICG。检查 `synth.log` 的转换数量、门级功能和 OpenSTA 的门控检查。扫描使能与 DFT 策略由项目决定。
-- `--abc-strategy default` 沿用普通映射策略。`area` 试验 ABC 面积优先映射。`speed` 配合 `--abc-delay-ps` 设定延迟目标。按综合与 STA 报告比较取舍。
+- `--abc-strategy default` 沿用普通映射策略。`area` 试验 ABC 面积优先映射。`speed` 使用一轮参考 ORFS 的结构选择，再以 `--abc-delay-ps` 做目标映射。按综合与 STA 报告比较取舍。
 - `--abc-driver CELL --abc-load-ff N` 成对指定输入驱动和输出负载，可用于 `default` 或 `speed`。按 track 与 Vt 选当前库中的 buffer，例如 `BUFx2_ASAP7_6t_R`。负载单位为 fF。启用 ABC 尺寸优化时，6T 流程排除四个缺少完整输出时序弧的 NOR 变体。实际项目的 I/O 约束独立写在 SDC 中。
 - 6T v26 TT SIMPLE 的已知 SHA-256 匹配后，综合和 OpenSTA 读取去掉多余闭括号的副本，保留原始库、数值表和修复日志。OpenSTA 仍可能报告源库时序弧告警，检查实际分析路径。
 - `mapping.json` 给出顶层实例总数、Liberty 匹配数量、覆盖率、非 Liberty 实例和实际 Vt 使用量。综合后为零单元时，覆盖率记为 `null`。
