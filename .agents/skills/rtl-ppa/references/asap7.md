@@ -41,7 +41,7 @@ python3 "$skill_dir/scripts/asap7_compare.py" --top demo \
 ## FA/HA、ICG 与 ABC
 
 - `synth --arith-tree` 单独启用 Yosys 粗粒度算术树。独立的 `--asap7-adders` 在通用门优化后提取 FA/HA，再映射到 6T 的 FAxp33 或 7.5T 的 FAx1，以及对应 Vt 的 HAxp5。对含常数的位片先简化，普通两输入加法仍可能保留前缀网络。用 `mapping.json` 核对实际实例。
-- `synth --clockgate-min-ff N` 让 Yosys 在 DFF 映射前根据 Liberty 为符合条件的共享使能组插入 ICG。检查 `synth.log` 的转换数量、门级功能和 OpenSTA 的门控检查。扫描使能与 DFT 策略由项目决定。
+- ASAP7 默认用 4 个触发器作为 ICG 阈值。`synth --clockgate-min-ff N` 可调整阈值，让 Yosys 在 DFF 映射前根据 Liberty 为符合条件的共享使能组插入 ICG。检查 `synth.log` 的转换数量、门级功能和 OpenSTA 的门控检查。用 `--no-clockgate` 禁用。扫描使能与 DFT 策略由项目决定。
 - `--abc-strategy default` 沿用普通映射策略。`area` 试验 ABC 面积优先映射。`speed` 使用一轮参考 ORFS 的结构选择，再以 `--abc-delay-ps` 做目标映射。按综合与 STA 报告比较取舍。
 - `--abc-driver CELL --abc-load-ff N` 成对指定输入驱动和输出负载，可用于 `default` 或 `speed`。按 track 与 Vt 选当前库中的 buffer，例如 `BUFx2_ASAP7_6t_R`。负载单位为 fF。启用 ABC 尺寸优化时，6T 流程排除四个缺少完整输出时序弧的 NOR 变体。实际项目的 I/O 约束独立写在 SDC 中。
 - 6T v26 TT SIMPLE 的已知 SHA-256 匹配后，综合和 OpenSTA 读取去掉多余闭括号的副本，保留原始库、数值表和修复日志。OpenSTA 仍可能报告源库时序弧告警，检查实际分析路径。
@@ -64,3 +64,5 @@ python3 "$flow" libs --pdk-root "$asap_root" "${vt_args[@]}"
 6-track 来源 [OpenROAD ASAP7 6-track v26](https://github.com/The-OpenROAD-Project/asap7sc6t_26/tree/390b49923f5e9acb4f0a945c2590c5627c89bcdb)。
 
 跨 track 比较支持 `--adder-arch`、`--mul-arch`、重复的 `--dont-use` 和 `--abc-load-ff`。给出负载时，按 track、同一 Vt 和 `--abc-driver-strength` 构造 BUFx 驱动单元名称，默认 x2。检查实际库中存在对应单元。报告保留每组单位及约束完整性。
+
+6T 内置 v26 LVT／SLVT 的 SIMPLE 库中，`NOR3x1f` 和 `XOR2xp5r` 的面积为零。流程对原始包哈希匹配的库禁用这四个映射单元，并在 `liberty-audit.json` 记录排除项。Liberty 的面积和时序数据原样保留。

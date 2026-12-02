@@ -18,6 +18,8 @@
 
 ## ABC 与回归
 
+以下是历史 Quick Sweep 数据。当前使用 Normal、Focused 和 Explore，见 [RTL-first 基准](RTL-FIRST-BENCHMARK.md)。
+
 17 位减法器的 RVT TT Quick Sweep 使用相同的 1500 ps SDC。下面每格为「面积 / setup slack ps」。
 
 | Track | Default | Area | Speed |

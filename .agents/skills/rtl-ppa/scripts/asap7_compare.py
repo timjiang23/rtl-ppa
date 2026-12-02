@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--abc-strategy", choices=("default", "area", "speed"), default="default")
     parser.add_argument("--abc-delay-ps", type=positive_int)
     parser.add_argument("--abc-load-ff", type=nonnegative_float)
+    parser.add_argument("--abc-sizing", action="store_true")
+    parser.add_argument("--no-clockgate", action="store_true")
     parser.add_argument("--abc-driver-strength", type=positive_int, default=2)
     parser.add_argument("--adder-arch", choices=ADDERS, default="default")
     parser.add_argument("--mul-arch", choices=MULTIPLIERS, default="default")
@@ -35,6 +37,8 @@ def main():
     parser.add_argument("sources", nargs="+", type=input_file)
     args = parser.parse_args()
     vts = list(dict.fromkeys(args.vt or ["RVT"]))
+    if args.abc_sizing and args.abc_load_ff is None:
+        parser.error("--abc-sizing requires --abc-load-ff")
     if args.primary_vt and args.primary_vt not in vts:
         parser.error("--primary-vt must be among the selected --vt libraries")
     out = args.out.expanduser().resolve()
@@ -54,6 +58,10 @@ def main():
         options.append("--arith-tree")
     if args.asap7_adders:
         options.append("--asap7-adders")
+    if args.abc_sizing:
+        options.append("--abc-sizing")
+    if args.no_clockgate:
+        options.append("--no-clockgate")
     if args.functional_models:
         options.append("--functional-models")
     try:

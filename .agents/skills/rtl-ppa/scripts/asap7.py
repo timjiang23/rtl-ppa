@@ -41,6 +41,11 @@ def prepare_liberty(libraries, out):
         entry = {"source": str(library), "source_sha256": digest}
         expected = originals.get(library.name)
         if expected is not None and digest == expected:
+            # Zero area in the bundled low-Vt tables would bias ABC's cost.
+            vt = library.name.split("_")[2]
+            if vt in ("LVT", "SLVT"):
+                entry["mapping_exclusions"] = [f"{cell}_ASAP7_6t_{VT_TAGS[vt]}"
+                                               for cell in ("NOR3x1f", "XOR2xp5r")]
             old = b"\n}\n\n  cell (NAND5xp2R_ASAP7_6t_"
             corrected = b"\n\n  cell (NAND5xp2R_ASAP7_6t_"
             if data.count(old) != 1:

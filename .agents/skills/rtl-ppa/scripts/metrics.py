@@ -5,7 +5,7 @@ import re
 
 def collect(synth, sta):
     audits = [synth / "liberty-audit.json", sta / "liberty-audit.json"]
-    audit_ok = True
+    audit_ok = False
     if all(path.is_file() for path in audits):
         synthesis, timing_audit = (json.loads(path.read_text()) for path in audits)
         audit_ok = (not synthesis["unit_conflicts"] and not timing_audit["unit_conflicts"]

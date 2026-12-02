@@ -63,7 +63,7 @@ Act as a senior ASIC RTL design engineer. Write production-quality, synthesizabl
 
 默认使用 **6-track v26、RVT、TT**。ASAP7 的内置安装和选库只覆盖 TT。可加 `--track 7.5` 或 `--vt LVT`、`--vt SLVT` 切换 TT 库，也可重复 `--vt` 使用混合 Vt。综合和 STA 使用同一组选定的 Liberty。完整流程见 [ASAP7 工艺参考](references/asap7.md)。
 
-用 `synth --arith-tree`、`--asap7-adders` 和 `--clockgate-min-ff N` 分别试验算术树、原生 FA/HA 和 ICG。用 `scripts/asap7_compare.py` 对同一 RTL 与 SDC 运行两种 track，用 `scripts/asap7_mapping_smoke.py` 验证专用单元映射和逐周期门级行为。
+用 `synth --arith-tree` 和 `--asap7-adders` 分别试验算术树和原生 FA/HA。用 `--clockgate-min-ff N` 调整 ICG 的最小共享使能组大小。用 `scripts/asap7_compare.py` 对同一 RTL 与 SDC 运行两种 track，用 `scripts/asap7_mapping_smoke.py` 验证专用单元映射和逐周期门级行为。
 
 ## Yosys formal
 
@@ -78,6 +78,8 @@ python3 "$flow" formal --top demo_formal --mode prove --depth 8 \
 
 示例同时检查一拍 XOR 属性和新旧实现的输出等价性。可用 `--define FORMAL_INJECT_BUG` 注入可定位的差异，再用新的输出目录验证会发现反例。用项目已有的 SymbiYosys 或 EQY 任务处理覆盖、多时钟或更大规模的等价验证。
 
-## 综合探索
+## RTL-first 综合探索
 
-日常迭代先跑一次默认综合与 OpenSTA。需要达到明确 PPA 目标时，用 `scripts/sweep.py --profile focused` 在基线未达标时最多试一次 ABC。关键路径或单元面积报告定位到算术瓶颈时，再用 `synth --adder-arch`、`--mul-arch` 或 `--asap7-adders` 做专项对比。Sweep 仅比较相同 RTL 的综合策略，使用实测 PPA 排名。RTL 源码修改后，独立使用 `scripts/equivalence.py --gold original.v --revised revised.v` 或 RTL miter 做等价检查。先检查 `memory.rpt` 的大容量存储告警。见 [架构探索](references/exploration.md)。
+日常以一次 Normal 综合和 OpenSTA 为基线，默认 ASAP7 6T RVT TT，自动对满足条件的共享使能组推断 ICG。优先从关键路径和单元计数定位 RTL 瓶颈。修改 RTL 前后，用 `scripts/rtl_compare.py` 锁定同一策略、Liberty 和 SDC。确有 PPA 瓶颈时，用 `sweep.py --profile focused` 或 `explore`，分别最多运行 4 或 8 个候选（含基线）。默认工具参数不追加 ABC cell sizing。
+
+Sweep 始终复用同一份 RTL，按有效 PPA 均衡取舍。RTL 源码变更后，独立使用 `scripts/equivalence.py --gold original.v --revised revised.v` 或 RTL miter。算术策略仍可按需单独试验。见 [架构探索](references/exploration.md)。

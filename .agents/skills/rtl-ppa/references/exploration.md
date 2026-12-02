@@ -7,11 +7,15 @@
 
 ## Sweep
 
-日常 RTL 修改先用 `flow.py synth` 与 `flow.py sta` 得到基线。需要达到明确目标时，选 `--profile focused`。每 track 的有效基线达到目标即停止，只在未达标时额外综合一次 ABC Area。给出 `--abc-load-ff` 时改用 ABC Speed 并要求一个 `--delay-ps`。面积上限由 `--area-budget` 指定，setup 与 hold 裕量阈值由 `--min-setup-slack` 和 `--min-hold-slack` 指定，按 OpenSTA 报告的时间单位解释，默认均为 0。无有效 STA 或完整面积时停止，先检查报告。
+先跑 `sweep.py --profile normal`（默认）。最多运行一次综合和一次 STA。每次固定一个 track，默认 6T。显式用 `--track 7.5` 和重复 `--vt` 切换库；跨 track 检查用 `asap7_compare.py`。
 
-实测达标项按面积和时序选出 `focused_recommendation`。如仍未达标，先检查关键路径或面积瓶颈，再决定是否扩大探索。Prefix、Booth 和原生 FA/HA 用于算术瓶颈专项；MAC 与 dot product 优先保留原生融合。
+- Focused 最多 4 个候选，含基线。有效基线达到 setup、hold 和面积目标时即停止。
+- Explore 最多 8 个候选，含基线。基线通过有效性检查后，再按关键路径和算术结构挑选。
+- 优先读 OpenSTA 最差 setup 端点，若它是输出端口，就在粗粒度 Yosys 网表向前追踪到寄存器边界。有宽进位才试 Prefix，检测到融合或多操作数乘加才试 CSA，只有符合静态条件的独立乘法才尝试 Booth。原生 FA/HA 是 Explore 的算术备选。关键端点是内部寄存器时，可以用 `--critical-signal NET` 指定已核实的粗粒度 RTL 网线，也可只试 ABC。
+- `--min-setup-slack` 和 `--min-hold-slack` 按 OpenSTA 报告单位解释，默认 0。`--area-budget` 使用库的面积单位。`--delay-ps` 给出一个候选 ABC Speed 目标，约束达标以 OpenSTA 为准。
+- 默认 ASAP7 ICG 最小共享使能组为 4 个触发器。`--no-clockgate` 显式关闭。ABC 使用 driver/load 时也默认不追加 buffer/upsize/dnsize。只在单次综合诊断需要时用 `synth --abc-sizing`，它需要同次 driver/load。较早的 `quick`、`standard`、`exhaustive` 已由三种新 profile 取代。
 
-`sweep.py` 调用 `flow.py`。quick 测默认、面积、速度；standard 增加前缀、算术树、FA/HA 和门控备选；exhaustive 增加有界组合。重复 `--track` 选择对比库，以重复的 `--vt` 选择混合库。所有候选复用同一 RTL 和 SDC。Pareto 按 track 分组，要求 Liberty 映射完整、setup/hold 报告有效及 Liberty 审查一致。相同条件下可能有多个相同成本的方案。
+`rtl_compare.py` 在相同策略、库哈希、SDC、工具版本和报告单位下分别跑原版与修改版 RTL，仅对通过审查的两版输出 PPA 差值。先用关键路径定位 RTL 结构，例如避免隐式位宽扩展、减少长优先链和重复解码，保持复位、使能和延迟契约，再考虑映射开关。Formal 独立检查功能契约。
 
 可选 `--activity-manifest activity.json`。声明共同 workload 与窗口，并为每个候选提供该网表自己的已裁剪活动文件，例如：
 
@@ -25,7 +29,7 @@ Power 子命令检查活动是否成功标注。文件与网表的对应关系�
 
 使用 Debian Yosys 0.66 包中现有的 choices、alumacc、arith_tree 和 booth，版本提交为 `86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51`。通过 Yosys 原接口加载模板，未复制 Yosys 或 ORFS 源文件。ORFS 的包装思路仅作参考；工具发行许可随原包。
 
-可重复 `--delay-ps` 加入更多延迟目标。给定 `--abc-load-ff` 时，每个 track 的候选统一使用对应 Vt 和驱动等级的 buffer，跳过不支持驱动／负载约束的 area 策略。
+给定 `--abc-load-ff` 时，候选统一使用对应 Vt 和驱动等级的 buffer。Focused 或 Explore 需要同时给出一个 `--delay-ps`。与 driver/load 不兼容的 Area 候选会跳过。
 
 同一 track 的字节完全相同的网表复用 STA，来源写在 `sta_reused_from`。活动标注功耗逐候选运行。
 
@@ -33,4 +37,4 @@ Power 子命令检查活动是否成功标注。文件与网表的对应关系�
 
 已核对 [synth.tcl](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/58710a4b342a6f8b3e4b1a87b51def0e2121bcc6/flow/scripts/synth.tcl)、同版 `synth_preamble.tcl`、`synth_wrap_operators.tcl`、`synth_wrap_operators-booth.v`、ASAP7 的 `cells_adders_R.v` 和 ABC 脚本。流程采用粗粒度运算优化、通用 techmap、可选门级 FA/HA 提取和清理、可选 clockgate、DFF 映射，再运行 ABC。ORFS 包装和 ABC9 operator swapping 依赖更广的调度，本技能继续用已验证的全局 Yosys choices。粗粒度 Booth 截断保护和保留 MACC fusion 的检查继续生效。
 
-ABC Speed 参考 ORFS 的结构选择顺序，运行一轮以限制时间。Area 保留 Yosys/ABC 的 `&nf -a`，实测 ORFS 的 `map -B 0.9` 在当前 6T Liberty 上触发 `Delay > 0` 断言。ABC Driver/Load 与 6T sizing exclusions 保留。默认 ABC 和算术路径沿用原有行为。
+ABC Speed 参考 ORFS 的结构选择顺序，运行一轮以限制时间。Area 保留 Yosys/ABC 的 `&nf -a`，实测 ORFS 的 `map -B 0.9` 在当前 6T Liberty 上触发 `Delay > 0` 断言。ABC Driver/Load 保留。6T sizing exclusions 在显式 sizing 时应用。默认 ABC 和算术树路径沿用原有行为，ICG 默认对已识别的 ASAP7 SEQ 库启用。

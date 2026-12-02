@@ -159,14 +159,17 @@ def synthesize(args, out):
     json_netlist = out / "mapped.json"
     library_inventory = out / "liberty-cells.json"
     delay = f" -D {args.abc_delay_ps}" if args.abc_delay_ps else ""
-    exclusions = "".join(f" -dont_use {name}" for name in args.dont_use)
+    audit = json.loads((out / "liberty-audit.json").read_text(encoding="utf-8"))
+    dont_use = [*args.dont_use, *(cell for lib in audit["libraries"]
+                                  for cell in lib.get("mapping_exclusions", []))]
+    exclusions = "".join(f" -dont_use {name}" for name in dict.fromkeys(dont_use))
     abc_options = lib_options + delay + exclusions
     if args.abc_driver:
         constraints = out / "abc.constr"
         constraints.write_text(f"set_driving_cell {args.abc_driver}\nset_load {args.abc_load_ff:g}\n",
                                encoding="utf-8")
         abc_options += f" -constr {yosys_path(constraints)}"
-        if any(lib.name.startswith("asap7sc6t_") for lib in libraries):
+        if args.abc_sizing and any(lib.name.startswith("asap7sc6t_") for lib in libraries):
             abc_options += "".join(f" -dont_use {name}" for name in ABC_SIZING_EXCLUSIONS)
     if args.abc_strategy != "default" or args.abc_driver:
         abc_script = out / "abc.strategy"
@@ -177,7 +180,7 @@ def synthesize(args, out):
                         "&synch2", f"&nf{delay}", "&put"]
         else:
             commands = ["strash", "&get -n", "&dch -f", f"&nf{delay}", "&put"]
-        if args.abc_driver:
+        if args.abc_sizing:
             commands.extend(("buffer", f"upsize{delay}", f"dnsize{delay}", "stime -p"))
         abc_script.write_text("\n".join(commands) + "\n", encoding="utf-8")
         abc_options += f" -script {yosys_path(abc_script)}"
@@ -219,8 +222,14 @@ def synthesize(args, out):
         mapper = adder_map(libraries, args.asap7_primary_vt or "RVT", out)
         synth_steps.extend(("opt -purge", "extract_fa", f"techmap -map {yosys_path(mapper)}",
                             "techmap", "opt -fast -purge"))
-    if args.clockgate_min_ff:
-        synth_steps.append(f"clockgate {sequential_options}{exclusions} -min_net_size {args.clockgate_min_ff}")
+    clockgate_min_ff = args.clockgate_min_ff
+    if not args.no_clockgate and clockgate_min_ff is None and any(
+            re.match(r"asap7sc(?:6t|7p5t)_SEQ_", lib.name) for lib in libraries):
+        clockgate_min_ff = 4
+    if clockgate_min_ff is not None:
+        synth_steps.append(f"clockgate {sequential_options}{exclusions} -min_net_size {clockgate_min_ff}")
+    (out / "synthesis-policy.json").write_text(json.dumps(
+        {"clockgate_min_ff": clockgate_min_ff, "abc_sizing": args.abc_sizing}, indent=2) + "\n")
     frontend = [*(f"read_liberty -lib {lib}" for lib in libs),
                 yosys_read_verilog(args), f"hierarchy -check -top {args.top}", *before_synth]
     if args.reject_large_memory:
@@ -242,7 +251,7 @@ def synthesize(args, out):
         f"abc -exe yosys-abc {abc_options}",
         "clean",
         "delete t:$scopeinfo",
-        "check -assert",
+        "check -assert -mapped",
         "select -assert-none t:$*",
         f"log {area_begin}",
         f"stat {lib_options}",
@@ -292,10 +301,10 @@ def synthesize(args, out):
         require_output(path)
     write_mapping_report(args.top, json_netlist, library_inventory, out)
     library_inventory.unlink()
-    if args.dont_use:
+    if dont_use:
         report = json.loads((out / "mapping.json").read_text())
         banned = [name for name in report["cell_counts"]
-                  if any(fnmatchcase(name, pattern) for pattern in args.dont_use)]
+                  if any(fnmatchcase(name, pattern) for pattern in dont_use)]
         if banned:
             raise ValueError(f"excluded cells present in the final netlist: {', '.join(banned)}")
     if args.functional_models:
@@ -322,7 +331,17 @@ def write_mapping_report(top, netlist, inventory, out):
         vt = re.search(r"_ASAP7_(?:6t|75t)_(R|L|SL)$", name)
         if vt:
             vt_counts[vt_names[vt[1]]] += count
+    native = [cell for cell in cells.values() if re.match(r"^(FAx|HAx).*_ASAP7_", cell["type"])]
+    inverted_outputs = {bit for cell in native for pin in ("CON", "SN")
+                        for bit in cell["connections"].get(pin, []) if isinstance(bit, int)}
+    native_constants = sum(any(isinstance(bit, str) for pin in ("A", "B", "CI")
+                               for bit in cell["connections"].get(pin, [])) for cell in native)
+    inverter_consumers = sum(cell["type"].startswith("INV") and
+                             any(bit in inverted_outputs for bit in cell["connections"].get("A", []))
+                             for cell in cells.values())
     report = {
+        "native_adders": {"instances": len(native), "constant_data_inputs": native_constants,
+                          "direct_inv_consumers": inverter_consumers},
         "total_instances": total,
         "liberty_mapped_instances": mapped,
         "coverage_percent": 100 * mapped / total if total else None,
@@ -494,8 +513,11 @@ def main():
     synth.add_argument("--asap7-adders", action="store_true", help="extract and map native ASAP7 FA/HA cells")
     synth.add_argument("--asap7-primary-vt", choices=ASAP7_VTS,
                        help="restrict ASAP7 DFF, ICG and dedicated adder mapping to this Vt")
-    synth.add_argument("--clockgate-min-ff", type=positive_int,
-                       help="enable Liberty ICG inference for groups of at least this many flops")
+    gating = synth.add_mutually_exclusive_group()
+    gating.add_argument("--clockgate-min-ff", type=positive_int,
+                        help="minimum group size for Liberty ICG inference (ASAP7 default: 4)")
+    gating.add_argument("--no-clockgate", action="store_true", help="skip automatic ASAP7 ICG inference")
+    synth.add_argument("--abc-sizing", action="store_true", help="explicitly enable ABC buffer/upsize/dnsize")
     synth.add_argument("--functional-models", action="store_true",
                        help="emit zero-delay Verilog cell behavior from the selected Liberty files")
     formal.add_argument("--mode", choices=["bmc", "prove"], default="bmc",
@@ -530,6 +552,8 @@ def main():
         synth.error("use an uncompressed Liberty .lib file")
     if args.step == "synth" and bool(args.abc_driver) != (args.abc_load_ff is not None):
         synth.error("supply --abc-driver and --abc-load-ff together")
+    if args.step == "synth" and args.abc_sizing and args.abc_driver is None:
+        synth.error("--abc-sizing requires ABC driver and load")
     if args.step == "synth" and args.abc_strategy == "area" and (args.abc_delay_ps or args.abc_driver):
         synth.error("--abc-strategy area is incompatible with ABC delay and driver/load constraints")
     if args.step == "synth" and args.abc_strategy == "speed" and not args.abc_delay_ps:
