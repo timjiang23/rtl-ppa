@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from pdk import check_files, copy_notices, extract_bundle, verify_sha256
+from flow_files import check_files, copy_notices, extract_bundle, verify_sha256
 
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets/asap7"

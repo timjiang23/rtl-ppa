@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from pdk import download_checked, verify_sha256
+from flow_files import download_checked, verify_sha256
 
 
 SNAPSHOT = "https://snapshot.debian.org/archive/debian/20261103T013555Z"

@@ -1,6 +1,6 @@
 ---
 name: rtl-ppa
-description: 在 Codex 中从 GitHub 仓库 timjiang23/rtl-ppa 获取完整 RTL/PPA 技能目录和 Debian 13 x86-64 工具链安装包。使用 Icarus Verilog 做 RTL 与门级仿真，使用 Yosys/ABC 做 ASIC 映射综合，使用 Yosys SAT 做形式验证和 RTL 等价检查，使用 OpenSTA 3.2.0 做 setup/hold、SPEF 及 VCD/SAIF 平均功耗分析。内置 ASAP7 TT（默认 6-track RVT，可选 7.5-track、LVT、SLVT）和 SKY130A HD 资源。处理 ASIC RTL 开发、回归、PPA 优化与基线对比时使用。
+description: 在 Codex 中从 GitHub 仓库 timjiang23/rtl-ppa 获取完整 RTL/PPA 技能目录和 Debian 13 x86-64 工具链安装包。使用 Icarus Verilog 做 RTL 与门级仿真，使用 Yosys/ABC 做 ASIC 映射综合，使用 Yosys SAT 做形式验证和 RTL 等价检查，使用 OpenSTA 3.2.0 做 setup/hold、SPEF 及 VCD/SAIF 平均功耗分析。内置 ASAP7 TT（默认 6-track RVT，可选 7.5-track、LVT、SLVT）资源。处理 ASIC RTL 开发、回归、PPA 优化与基线对比时使用。
 ---
 
 # RTL 仿真、形式验证与 PPA
@@ -10,7 +10,7 @@ description: 在 Codex 中从 GitHub 仓库 timjiang23/rtl-ppa 获取完整 RTL/
 | 子命令 | 输入 | 结果 |
 | --- | --- | --- |
 | `toolchain` | 共享工具安装目录 | Debian 13 x86-64 的 Icarus、Yosys 0.66 配套 ABC、OpenSTA 3.2.0 和环境脚本 |
-| `pdk` | 项目或共享 PDK 目录 | 离线展开默认 ASAP7 6-track RVT TT 或显式选择 SKY130A HD |
+| `pdk` | 项目或共享 PDK 目录 | 离线展开默认 ASAP7 6-track RVT TT |
 | `sim` | testbench 顶层、RTL/testbench 或 `--filelist` | `compile.log`、`sim.log`、`sim.vvp` |
 | `libs` | `PDK_ROOT` 或 `--pdk-root`、`--pdk` | 默认 ASAP7 6-track RVT TT 或所选库的 Liberty 路径 |
 | `synth` | RTL 顶层、可综合源文件、一个或多个 `--lib` | `mapped.v`、`mapped.json`、`mapping.json`、`area.rpt`、`synth.log`、工具版本和可选功能模型 |
@@ -34,7 +34,7 @@ export PDK_ROOT="$(python3 "$flow" pdk --out "$eda_dir/pdk")"
 python3 "$flow" libs
 ```
 
-默认离线展开 **ASAP7 6-track v26 RVT TT** 和门级模型。需要 SKY130A 时，用 `pdk --pdk sky130A` 安装到独立目录，使用 `libs --pdk sky130A` 列库。SKY130A 的额外视图和器件库可用 `pdk --pdk sky130A --profile open-pdks` 安装。不同项目复用同一目录时，重新加载工具环境并设置 `PDK_ROOT`。见 [工程参考](references/workflow.md)。
+默认离线展开 **ASAP7 6-track v26 RVT TT** 和门级模型。不同项目复用同一目录时，重新加载工具环境并设置 `PDK_ROOT`。见 [工程参考](references/workflow.md)。
 
 ## SystemVerilog 编码规范
 
@@ -54,23 +54,6 @@ Act as a senior ASIC RTL design engineer. Write production-quality, synthesizabl
 3. 使用 Yosys 建立基线，先映射触发器，再用 ABC 映射组合逻辑。默认展平并检查内部通用单元和结构问题。已有层次化流程、存储器宏或前端插件时，沿用项目的综合脚本。检查 area 报告和 cell mix，再将 `mapped.v` 送入 STA。
 4. 使用真实项目 SDC。检查时钟、I/O delay、负载、输入驱动或转换时间，以及 `check_setup` 中缺失或未约束的路径。分别解读 max/setup 和 min/hold。需要按角分析时，为同一网表分别提供相应 Liberty，使用独立输出目录。
 5. 对比 PPA 时固定工具版本、库角、综合选项、时序约束、分析阶段及功耗激励。记录 worst slack、WNS/TNS、关键路径、标准单元面积和功耗依据。用相同回归验证每版 RTL，对照接口和流水级延迟。对保持功能和时序契约的改写，使用 formal miter 比较基线与新实现。报告中注明寄生来源、活动覆盖率和未约束路径。
-
-## SKY130 示例
-
-使用显式选择的 SKY130A 安装验证工具链。将 `lib` 设为本机选定的 SKY130 HD Liberty 绝对路径。每次运行使用新的 `--out` 目录。
-
-```bash
-flow="$skill_dir/scripts/flow.py"
-assets="$skill_dir/assets"
-python3 "$flow" libs --pdk sky130A
-python3 "$flow" sim --top tb_demo --out build/demo-sim --expect PASS \
-  "$assets/demo.v" "$assets/tb_demo.sv"
-python3 "$flow" synth --top demo --lib "$lib" --out build/demo-synth "$assets/demo.v"
-python3 "$flow" sta --top demo --lib "$lib" --netlist build/demo-synth/mapped.v \
-  --sdc "$assets/demo.sdc" --out build/demo-sta
-```
-
-用 `python3 "$flow" <子命令> --help` 查看参数。Debian 13 x86-64 的 `sta` 和 `power` 默认解包并校验内置的 OpenSTA 3.2.0。其他平台从 PATH 查找 `sta` 或 `opensta`，也可用 `--sta-bin` 指定 3.2.0。两个子命令都校验版本，并将版本写入 `version.log`。见 [工程参考](references/workflow.md)。
 
 ## 门级功耗
 

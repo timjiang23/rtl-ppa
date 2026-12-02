@@ -5,11 +5,8 @@
 - `toolchain` 在 Debian 13 x86-64 安装 Icarus Verilog 12.0、Yosys 0.66、配套 ABC 和 OpenSTA 3.2.0。在 GitHub 检出中从 `assets/toolchain/debian13-x86_64/` 读取固定的 Debian 包并校验 SHA-256，其余副本从 Debian 快照下载相同的包。OpenSTA 从内置资源校验并解包。Yosys 和 ABC 的 Debian 包均固定为 `0.66-1`。ABC 报告 1.01，源码提交为 `5d51a5e420f5de493d07bf61109a977248c86ffb`，构建日期为 2026-07-09。需要 `dpkg-deb` 和系统运行库，使用 Debian 下载时还需要 `curl`。安装目录可跨项目共用。Icarus 12.0 要求安装路径不含空格和 shell 特殊字符。已有旧工具链时，使用新的安装目录并加载其中的 `activate.sh`。其他平台的 Yosys 和 ABC 可参考 [OSS CAD Suite](https://yosyshq.readthedocs.io/projects/yosys/en/stable/getting_started/installation.html)。
 - `synth` 和 `formal` 从 PATH 选择 Yosys，并校验版本至少为 0.66，实际版本写入 `version.log`。综合从该安装中选取同目录的 `yosys-abc`，要求其构建日期至少为 2026-07-09，并记录在 `abc-version.log`。用同一套 Yosys 和 ABC 做基线和候选版的 PPA 对比。
 - `sta` 和 `power` 在 Debian 13 x86-64 默认使用内置 OpenSTA 3.2.0，其他平台从 PATH 查找 `sta` 或 `opensta`。两者均可通过 `--sta-bin` 指定 3.2.0 可执行文件，运行前校验确切版本并生成 `version.log`。项目自己的分析入口也使用 3.2.0。
-- `pdk --pdk sky130A` 离线展开随技能分发的 SkyWater HD 标准单元数据，来源为 open_pdks `0fe599b2afb6708d281543108caf8310912f54af`。包内有 TT `tt_025C_1v80`、SS `ss_100C_1v60`、FF `ff_n40C_1v95` Liberty，以及 `primitives.v` 和 `sky130_fd_sc_hd.v`，保留许可与来源。三组 PVT 用于可复现的基线，正式分析沿用项目批准的角。
-- `pdk --pdk sky130A --profile open-pdks` 从同版本的 [公开发布页](https://github.com/chipfoundry/volare/releases/tag/sky130-0fe599b2afb6708d281543108caf8310912f54af) 下载并校验公共工艺、器件、I/O 和 HD 四个包，包含 HD 全部 Liberty 与 LEF/GDS 等物理视图。该模式使用 `curl`、GNU tar 和 `zstd`。使用其他单元族、SRAM 或额外工艺选件时，沿用项目要求，通过 [Volare](https://github.com/chipfoundry/volare) 安装对应组件并检查整体 PDK 版本。
 
 - 记录 `iverilog -V`、`vvp -V`、`yosys -V`、`yosys-abc -q version` 和 `sta -version` 的输出。通过项目已有环境、容器或包管理器取得缺失工具。
-- open_pdks 常见路径为 `$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/lib/`。先看实际安装。核对 `library(...)`、`nom_process`、`nom_voltage`、`nom_temperature`、`operating_conditions`、`time_unit` 和 `capacitive_load_unit`。记录 PDK 提交或包版本及 Liberty 哈希。可以用 TT 角建立初始基线，例如安装中存在的 `tt_025C_1v80`。用项目批准的角覆盖 setup/hold，尤其注意电压和温度组合。
 - Liberty 提供时序弧、功耗模型和面积。Verilog 单元模型用于门级仿真。LEF 提供布局布线的抽象几何，SPICE/CDL 用于电路级流程。选用同一 PDK 发布的视图，核对 cell 和 pin 名称、供电端口与模型宏。显式例化或替换单元之前核对功能、极性和驱动强度。
 - RTL 仿真与综合使用一致的功能参数。综合宏如 `SYNTHESIS` 可走不同代码路径，需额外验证。Icarus 与 Yosys 内建 SystemVerilog 前端各支持特定语言子集。遇到 package、interface 或复杂参数时核查工具报错及工程前端配置。
 
@@ -29,6 +26,5 @@
 ## 官方文档
 
 - [Icarus Verilog 编译选项](https://steveicarus.github.io/iverilog/usage/command_line_flags.html) · [vvp 运行选项](https://steveicarus.github.io/iverilog/usage/vvp_flags.html)
-- [SkyWater 标准单元库](https://skywater-pdk.readthedocs.io/en/main/contents/libraries/foundry-provided.html)
 - [Yosys 技术映射命令](https://yosyshq.readthedocs.io/projects/yosys/en/stable/cmd/index_passes_techmap.html)
 - [OpenSTA 命令](https://opensta.readthedocs.io/en/latest/Commands/) · [OpenSTA 示例](https://github.com/The-OpenROAD-Project/OpenSTA/blob/master/doc/Examples.md)

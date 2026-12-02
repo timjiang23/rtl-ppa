@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run RTL simulation, formal verification, and SKY130 or ASAP7 synthesis and STA."""
+"""Run RTL simulation, formal verification, and ASAP7 synthesis and STA."""
 import argparse
 from collections import Counter
 import hashlib
@@ -19,7 +19,6 @@ from asap7 import (
     DEFAULT_TRACK as ASAP7_DEFAULT_TRACK,
     TRACKS as ASAP7_TRACKS, VTS as ASAP7_VTS, adder_map, install_asap7, prepare_liberty, tt_libs,
 )
-from pdk import install as install_pdk
 from toolchain import (
     OPENSTA_VERSION, check_abc, check_opensta, check_yosys, install as install_toolchain,
     supported_platform, unpack_opensta,
@@ -86,23 +85,9 @@ def list_libs(args):
     root = Path(args.pdk_root).expanduser() if args.pdk_root else None
     if root is None:
         raise ValueError("set PDK_ROOT or pass --pdk-root")
-    if args.pdk == "asap7":
-        libraries = tt_libs(root, args.vt, args.track)
-        for lib in libraries:
-            require_output(lib)
-            print(lib.resolve())
-        return
-
-    pdk = root if root.name == args.pdk else root / args.pdk
-    directory = pdk / "libs.ref" / "sky130_fd_sc_hd" / "lib"
-    candidates = sorted(
-        path.resolve() for path in directory.glob("sky130_fd_sc_hd__*.lib*")
-        if path.is_file() and path.name.endswith((".lib", ".lib.gz"))
-    )
-    if not candidates:
-        raise ValueError(f"no SKY130 HD Liberty files under {directory}; use an open_pdks tree or supply --lib to synth/sta")
-    for path in candidates:
-        print(path)
+    for lib in tt_libs(root, args.vt, args.track):
+        require_output(lib)
+        print(lib.resolve())
 
 
 def simulate(args, out):
@@ -201,8 +186,8 @@ def synthesize(args, out):
     synth_steps = [synth]
     if args.clockgate_min_ff:
         synth_steps.append(f"clockgate {sequential_options} -min_net_size {args.clockgate_min_ff}")
-    area_begin = "SKY130_FLOW_AREA_BEGIN"
-    area_end = "SKY130_FLOW_AREA_END"
+    area_begin = "RTL_PPA_FLOW_AREA_BEGIN"
+    area_end = "RTL_PPA_FLOW_AREA_END"
     script.write_text("\n".join([
         *(f"read_liberty -lib {lib}" for lib in libs),
         f"write_json {yosys_path(library_inventory)}",
@@ -310,8 +295,8 @@ def verify_formal(args, out):
 
 
 def sta_section(log_text, name, log):
-    begin = f"SKY130_FLOW_BEGIN_{name}"
-    end = f"SKY130_FLOW_END_{name}"
+    begin = f"RTL_PPA_FLOW_BEGIN_{name}"
+    end = f"RTL_PPA_FLOW_END_{name}"
     lines = log_text.splitlines()
     try:
         first = lines.index(begin) + 1
@@ -345,19 +330,19 @@ def analyze(args, out):
 
     activity_kind = "vcd" if args.activity_vcd else "saif" if args.activity_saif else ""
     variables = {
-        "SKY130_FLOW_LIB_COUNT": len(args.lib),
-        "SKY130_FLOW_NETLIST": args.netlist,
-        "SKY130_FLOW_SDC": args.sdc,
-        "SKY130_FLOW_TOP": args.top,
-        "SKY130_FLOW_SPEF": args.spef,
-        "SKY130_FLOW_ACTIVITY": activity,
-        "SKY130_FLOW_ACTIVITY_KIND": activity_kind,
-        "SKY130_FLOW_POWER_ONLY": int(power_only),
-        "SKY130_FLOW_SCOPE": args.scope,
-        "SKY130_FLOW_POWER": int(power_only or args.power or activity is not None),
+        "RTL_PPA_FLOW_LIB_COUNT": len(args.lib),
+        "RTL_PPA_FLOW_NETLIST": args.netlist,
+        "RTL_PPA_FLOW_SDC": args.sdc,
+        "RTL_PPA_FLOW_TOP": args.top,
+        "RTL_PPA_FLOW_SPEF": args.spef,
+        "RTL_PPA_FLOW_ACTIVITY": activity,
+        "RTL_PPA_FLOW_ACTIVITY_KIND": activity_kind,
+        "RTL_PPA_FLOW_POWER_ONLY": int(power_only),
+        "RTL_PPA_FLOW_SCOPE": args.scope,
+        "RTL_PPA_FLOW_POWER": int(power_only or args.power or activity is not None),
     }
     libraries = prepare_liberty(args.lib, out)
-    variables.update({f"SKY130_FLOW_LIB_{index}": path for index, path in enumerate(libraries)})
+    variables.update({f"RTL_PPA_FLOW_LIB_{index}": path for index, path in enumerate(libraries)})
     env = os.environ.copy()
     env.update({key: str(value) if value is not None else "" for key, value in variables.items()})
     template = Path(__file__).with_name("sta.tcl")
@@ -366,7 +351,7 @@ def analyze(args, out):
     log = out / "sta.log"
     run([executable, "-no_init", "-exit", script], log, args.timeout, env)
     log_text = log.read_text(encoding="utf-8", errors="replace")
-    if "SKY130_FLOW_STA_COMPLETE" not in log_text.splitlines():
+    if "RTL_PPA_FLOW_STA_COMPLETE" not in log_text.splitlines():
         raise ValueError(f"OpenSTA did not complete the report script; see {log}")
     if power_only:
         coverage = sta_section(log_text, "ACTIVITY", log)
@@ -391,13 +376,13 @@ def main():
     steps = parser.add_subparsers(dest="step", required=True)
     libs = steps.add_parser("libs", help="list Liberty files for a selected PDK and corner")
     libs.add_argument("--pdk-root", default=os.environ.get("PDK_ROOT"))
-    libs.add_argument("--pdk", choices=["asap7", "sky130A", "sky130B"], default="asap7")
+    libs.add_argument("--pdk", choices=["asap7"], default="asap7")
     libs.add_argument("--corner", type=str.upper, choices=["TT"], help="ASAP7 corner (TT)")
-    pdk = steps.add_parser("pdk", help="install SKY130A or ASAP7 data in a project PDK directory")
+    pdk = steps.add_parser("pdk", help="install ASAP7 data in a project PDK directory")
     pdk.add_argument("--out", required=True, type=Path, help="new or matching PDK root")
-    pdk.add_argument("--pdk", choices=["asap7", "sky130A"], default="asap7")
-    pdk.add_argument("--profile", choices=["rtl", "open-pdks"], default="rtl",
-                     help="offline RTL (default) or full Open PDKs SKY130 HD")
+    pdk.add_argument("--pdk", choices=["asap7"], default="asap7")
+    pdk.add_argument("--profile", choices=["rtl"], default="rtl",
+                     help="offline RTL library profile")
     for step in (pdk, libs):
         step.add_argument("--vt", action="append", type=str.upper, choices=ASAP7_VTS,
                           help="ASAP7 threshold library, repeat for mixed-Vt (default RVT)")
@@ -457,20 +442,8 @@ def main():
     args = parser.parse_args()
 
     if args.step in ("pdk", "libs"):
-        step_parser = pdk if args.step == "pdk" else libs
-        if args.pdk != "asap7":
-            if args.vt:
-                step_parser.error("--vt is only available for ASAP7")
-            if args.track:
-                step_parser.error("--track is only available for ASAP7")
         args.track = args.track or ASAP7_DEFAULT_TRACK
         args.vt = list(dict.fromkeys(args.vt or ["RVT"]))
-    if args.step == "pdk":
-        profiles = ("rtl",) if args.pdk == "asap7" else ("rtl", "open-pdks")
-        if args.profile not in profiles:
-            pdk.error(f"profile {args.profile} is unavailable for {args.pdk}")
-    if args.step == "libs" and args.corner and args.pdk != "asap7":
-        libs.error("--corner is supported for ASAP7")
     if args.step == "sim" and not (args.sources or args.filelist):
         sim.error("supply source files or --filelist")
     if args.step == "synth" and any(lib.suffix != ".lib" for lib in args.lib):
@@ -489,10 +462,7 @@ def main():
             install_toolchain(args.out)
             return 0
         if args.step == "pdk":
-            if args.pdk == "asap7":
-                install_asap7(args.out, args.vt, args.track)
-            else:
-                install_pdk(args.profile, args.out)
+            install_asap7(args.out, args.vt, args.track)
             return 0
         if args.step == "libs":
             list_libs(args)
