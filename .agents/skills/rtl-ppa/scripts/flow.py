@@ -6,6 +6,7 @@ from fnmatch import fnmatchcase
 import time
 from arithmetic import ADDERS, MULTIPLIERS, inventory, check_booth
 from memory import report as memory_report
+from critical import coarse_registers, module as json_module
 import hashlib
 import json
 import math
@@ -216,8 +217,17 @@ def synthesize(args, out):
         else:
             before_synth = ["proc", "flatten", "opt", "booth -lowpower"]
     coarse = out / "coarse.json"
-    synth_steps = [f"{synth} -run begin:fine", f"write_json {yosys_path(coarse)}",
-                   f"{synth} -run fine:"]
+    synth_steps = [f"{synth} -run begin:fine", f"write_json {yosys_path(coarse)}"]
+    if args.local_adder or args.local_booth:
+        cell, architecture = args.local_adder or (args.local_booth, "booth")
+        selection = f"{args.top}/c:{cell}"
+        kind = "$macc_v2" if args.local_booth else "$alu"
+        mapping = ("booth" if args.local_booth else
+                   f"techmap -map +/techmap.v -map +/choices/{architecture}.v")
+        target = f"{selection} t:{kind} %i"
+        synth_steps.extend((f"select -assert-count 1 {target}", f"{mapping} {target}",
+                            f"select -assert-none {target}"))
+    synth_steps.append(f"{synth} -run fine:")
     if args.asap7_adders:
         mapper = adder_map(libraries, args.asap7_primary_vt or "RVT", out)
         synth_steps.extend(("opt -purge", "extract_fa", f"techmap -map {yosys_path(mapper)}",
@@ -238,6 +248,7 @@ def synthesize(args, out):
         run([yosys, "-s", guard], out / "memory-guard.log", args.timeout, env)
         if any(obj["large"] for obj in memory_report(coarse, out, args.large_memory_bits)["objects"]):
             raise ValueError(f"large memory would be lowered to logic; see {out / 'memory.rpt'}")
+    pre_abc = out / "pre-abc.json"
     area_begin = "RTL_PPA_FLOW_AREA_BEGIN"
     area_end = "RTL_PPA_FLOW_AREA_END"
     script.write_text("\n".join([
@@ -248,6 +259,7 @@ def synthesize(args, out):
         *before_synth,
         *synth_steps,
         f"dfflibmap {sequential_options}{exclusions}",
+        "design -save rtl_ppa_pre_abc",
         f"abc -exe yosys-abc {abc_options}",
         "clean",
         "delete t:$scopeinfo",
@@ -256,8 +268,10 @@ def synthesize(args, out):
         f"log {area_begin}",
         f"stat {lib_options}",
         f"log {area_end}",
-        f"write_verilog -noattr -noexpr {yosys_path(netlist)}",
+        f"write_verilog -v -noattr -noexpr {yosys_path(netlist)}",
         f"write_json {yosys_path(json_netlist)}",
+        "design -load rtl_ppa_pre_abc",
+        f"write_json {yosys_path(pre_abc)}",
         "",
     ]), encoding="utf-8")
     log = out / "synth.log"
@@ -266,20 +280,33 @@ def synthesize(args, out):
     finally:
         if coarse.is_file():
             memory_report(coarse, out, args.large_memory_bits)
+    registers = coarse_registers(json_module(coarse, args.top), json_module(pre_abc, args.top))
+    pre_abc.unlink()
     _, operators = inventory(coarse, args.top)
     trace = log.read_text(encoding="utf-8", errors="replace")
+    # The Verilog backend's naming table preserves native ABC ordering and area/timing.
+    verilog_names = dict(re.findall(r"(?m)^  renaming `(.+)' to `(.+)'\.$", trace))
+    (out / "register-map.json").write_text(json.dumps(
+        {verilog_names.get(name, name): bits for name, bits in registers.items()}, indent=2) + "\n")
     adder = args.adder_arch if args.adder_arch != "default" else "brent-kung"
     adder_used = bool(re.search(r"Using template .*lcu_" + adder.replace("-", "_") + r"\b", trace))
     booth_count = len(re.findall(r"(?im)^Mapping cell .* to .*Booth multiplier", trace))
+    if args.local_adder and not re.search(
+            r"Using template .*lcu_" + args.local_adder[1].replace("-", "_") + r"\b", trace):
+        raise ValueError(f"selected local prefix template was not used; see {log}")
     booth_used = booth_count > 0
     (out / "arithmetic.json").write_text(json.dumps({
         "requested_adder": args.adder_arch, "requested_multiplier": args.mul_arch,
+        "local_adder": args.local_adder, "local_booth": args.local_booth,
         "observed_prefix_template": adder if adder_used else None,
         "booth_log_evidence": booth_used, "arith_tree": args.arith_tree,
+        "arith_tree_rewrites": len(re.findall(r" -> \d+ \$fa \+ 1 \$add \(", trace)),
         "native_fa_ha": args.asap7_adders, "coarse_operators": operators,
     }, indent=2) + "\n")
     if experimental and args.adder_arch != "default" and not adder_used:
         raise ValueError(f"{adder}: no matching carry template used; see {log}")
+    if args.local_booth and booth_count != 1:
+        raise ValueError(f"expected exactly one Booth-mapped multiplier; see {log}")
     if args.mul_arch.startswith("booth") and booth_count != sum(op["type"] == "$mul" for op in operators_before):
         raise ValueError(f"Booth did not map every eligible input multiplier; see {log}")
     # Yosys versions differ in how tee handles quoted filenames.
@@ -421,6 +448,7 @@ def analyze(args, out):
     activity_kind = "vcd" if args.activity_vcd else "saif" if args.activity_saif else ""
     variables = {
         "RTL_PPA_FLOW_LIB_COUNT": len(args.lib),
+        "RTL_PPA_FLOW_REPORT_DIR": out,
         "RTL_PPA_FLOW_NETLIST": args.netlist,
         "RTL_PPA_FLOW_SDC": args.sdc,
         "RTL_PPA_FLOW_TOP": args.top,
@@ -454,6 +482,13 @@ def analyze(args, out):
             annotated = re.search(r"(?i)\bAnnotated\s+(\d+)\s+pin activities\b", coverage)
         if not annotated or int(annotated.group(1)) == 0:
             raise ValueError(f"no {activity_kind.upper()} activity confirmed; check DUT scope and netlist names in {out / 'activity.rpt'}")
+        unannotated = re.search(r"(?im)^\s*unannotated\s+(\d+)\s*$", coverage)
+        count = int(annotated[1])
+        missing = int(unannotated[1]) if unannotated else None
+        (out / "activity.json").write_text(json.dumps({
+            "format": activity_kind, "annotated_pins": count, "unannotated_pins": missing,
+            "coverage_percent": 100 * count / (count + missing) if missing is not None else None,
+        }, indent=2) + "\n")
         report = sta_section(log_text, "POWER", log)
         validate_power_total(report, log)
         parasitic_note = "SPEF applied; see parasitics.rpt." if args.spef else "No SPEF interconnect parasitics."
@@ -500,6 +535,10 @@ def main():
     synth.add_argument("--lib", action="append", required=True, type=input_file,
                       help="Liberty file, repeat for library families at the same corner")
     synth.add_argument("--adder-arch", choices=ADDERS, default="default")
+    local = synth.add_mutually_exclusive_group()
+    local.add_argument("--local-adder", nargs=2, metavar=("CELL", "ARCH"),
+                       help="map one coarse Yosys ALU to a prefix architecture")
+    local.add_argument("--local-booth", metavar="CELL", help="Booth-map one standalone coarse multiplier")
     synth.add_argument("--mul-arch", choices=MULTIPLIERS, default="default")
     synth.add_argument("--large-memory-bits", type=positive_int, default=4096)
     synth.add_argument("--reject-large-memory", action="store_true",
@@ -546,6 +585,12 @@ def main():
         args.vt = list(dict.fromkeys(args.vt or ["RVT"]))
     if args.step == "sim" and not (args.sources or args.filelist):
         sim.error("supply source files or --filelist")
+    if args.step == "synth" and (args.local_adder or args.local_booth):
+        cell, architecture = args.local_adder or (args.local_booth, None)
+        if (not re.fullmatch(r"[A-Za-z0-9_.$:]+", cell)
+                or (architecture is not None and architecture not in ADDERS[2:])
+                or args.adder_arch != "default" or args.mul_arch != "default" or args.arith_tree):
+            synth.error("local mapping requires an exact coarse cell and is incompatible with global arithmetic overrides")
     if args.step == "synth" and any(not re.fullmatch(r"[A-Za-z0-9_*?]+", name) for name in args.dont_use):
         synth.error("--dont-use accepts simple cell names and * / ? patterns")
     if args.step == "synth" and any(lib.suffix != ".lib" for lib in args.lib):

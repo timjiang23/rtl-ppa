@@ -61,6 +61,9 @@ def prepare_liberty(libraries, out):
         for line in header:
             unit = re.search(rb'\b(time_unit|voltage_unit)\s*:\s*"([^"]+)"', line)
             capacitance = re.search(rb'\bcapacitive_load_unit\s*\(([^)]+)\)', line)
+            nominal = re.search(rb'\b(nom_(?:process|voltage|temperature))\s*:\s*([-+\d.eE]+)', line)
+            if nominal:
+                metadata[nominal[1].decode()] = float(nominal[2])
             if unit:
                 metadata[unit[1].decode()] = unit[2].decode()
             if capacitance:
@@ -71,10 +74,15 @@ def prepare_liberty(libraries, out):
         prepared.append(library)
     if notes:
         (out / "liberty-compat.log").write_text("\n".join(notes) + "\n", encoding="utf-8")
-    conflicts = [unit for unit in ("time_unit", "capacitance_unit", "voltage_unit")
-                 if len({entry[unit] for entry in audit if unit in entry}) > 1]
+    units = ("time_unit", "capacitance_unit", "voltage_unit")
+    corner = ("nom_process", "nom_voltage", "nom_temperature")
+    def conflicts(keys):
+        return [key for key in keys if len({entry.get(key) for entry in audit}) > 1]
+    missing = {entry["source"]: [unit for unit in units if unit not in entry] for entry in audit
+               if any(unit not in entry for unit in units)}
     (out / "liberty-audit.json").write_text(json.dumps(
-        {"libraries": audit, "unit_conflicts": conflicts}, indent=2) + "\n", encoding="utf-8")
+        {"libraries": audit, "unit_conflicts": conflicts(units), "corner_conflicts": conflicts(corner),
+         "missing_units": missing}, indent=2) + "\n", encoding="utf-8")
     return prepared
 
 

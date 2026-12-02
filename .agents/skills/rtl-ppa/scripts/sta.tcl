@@ -34,7 +34,15 @@ if {[catch {
             rtl_ppa_report_end PARASITICS
         }
     } else {
-        check_setup -verbose
+        puts "RTL_PPA_FLOW_CHECK_SETUP [check_setup -verbose]"
+        set path_options {-path_delay max -sort_by_slack -group_path_count 1 -format json}
+        set path_dir $::env(RTL_PPA_FLOW_REPORT_DIR)
+        report_checks {*}$path_options > [file join $path_dir critical-path.json]
+        set launches [all_registers -edge_triggered -clock_pins]
+        set captures [all_registers -edge_triggered -data_pins]
+        if {[llength $launches] && [llength $captures]} {
+            report_checks {*}$path_options -from $launches -to $captures > [file join $path_dir reg-path.json]
+        }
         foreach delay {max min} {
             puts "=== $delay timing ==="
             report_checks -path_delay $delay -sort_by_slack -group_path_count 5 -format full_clock_expanded

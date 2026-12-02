@@ -20,7 +20,7 @@ description: 在 Codex 中从 GitHub 仓库 timjiang23/rtl-ppa 获取完整 RTL/
 
 ## 跨项目准备环境
 
-在 Codex 中优先使用 [GitHub 仓库](https://github.com/timjiang23/rtl-ppa) 的完整检出。已打开该仓库时，在仓库根目录设置 `skill_dir="$PWD/.agents/skills/rtl-ppa"`。在其他项目中，确认尚未检出时用 `git clone https://github.com/timjiang23/rtl-ppa.git` 获取，已有独立检出时用 `git -C <检出目录> pull --ff-only` 更新，再将 `skill_dir` 指向其中的 `.agents/skills/rtl-ppa`。该公开仓库支持匿名检出。当前会话只提供技能正文时，从完整检出定位脚本和资源。
+优先使用已安装目录中的完整脚本和资源。如果当前会话仅提供技能正文，从 [GitHub main](https://github.com/timjiang23/rtl-ppa/tree/main) 获取完整资源。用 `git clone --branch main https://github.com/timjiang23/rtl-ppa.git` 新建公开检出；已有 main 分支的独立检出时，用 `git -C <检出目录> pull --ff-only origin main` 更新。将 `skill_dir` 指向检出目录的 `.agents/skills/rtl-ppa`。
 
 GitHub 检出包含 `assets/toolchain/debian13-x86_64/` 中固定的 Icarus 和 Yosys/ABC 软件包，以及内置 OpenSTA 3.2.0 和离线 PDK。检出完成后，`toolchain` 校验本地包的 SHA-256，再解包安装。使用未带本地软件包的技能副本时，`toolchain` 从固定的 Debian 快照下载同一组软件包。
 
@@ -53,7 +53,7 @@ Act as a senior ASIC RTL design engineer. Write production-quality, synthesizabl
 2. 为基线明确选择 Liberty 的 PVT 和 PDK 版本。用 `libs` 列出候选，或直接使用项目指定的文件。核对单元族、工艺角、温度、电压和库内单位。综合使用未压缩的 `.lib`。同一 PVT 角的分组库用多个 `--lib` 传入。单元库视图、门级仿真和驱动强度见 [工程参考](references/workflow.md)。
 3. 使用 Yosys 建立基线，先映射触发器，再用 ABC 映射组合逻辑。默认展平并检查内部通用单元和结构问题。已有层次化流程、存储器宏或前端插件时，沿用项目的综合脚本。检查 area 报告和 cell mix，再将 `mapped.v` 送入 STA。
 4. 使用真实项目 SDC。检查时钟、I/O delay、负载、输入驱动或转换时间，以及 `check_setup` 中缺失或未约束的路径。分别解读 max/setup 和 min/hold。需要按角分析时，为同一网表分别提供相应 Liberty，使用独立输出目录。
-5. 对比 PPA 时固定工具版本、库角、综合选项、时序约束、分析阶段及功耗激励。记录 worst slack、WNS/TNS、关键路径、标准单元面积和功耗依据。用相同回归验证每版 RTL，对照接口和流水级延迟。对保持功能和时序契约的改写，使用 formal miter 比较基线与新实现。报告中注明寄生来源、活动覆盖率和未约束路径。
+5. 对比 PPA 时固定工具版本、库角、时序约束、分析阶段及功耗激励。同策略对照使用 Normal；比较 RTL 各自可达到的 PPA 时固定搜索规则和候选预算。记录 worst slack、WNS/TNS、关键路径、标准单元面积和功耗依据。用相同回归验证每版 RTL，对照接口和流水级延迟。对保持功能和时序契约的改写，使用 formal miter 比较基线与新实现。报告中注明寄生来源、活动覆盖率和未约束路径。
 
 ## 门级功耗
 
@@ -80,6 +80,6 @@ python3 "$flow" formal --top demo_formal --mode prove --depth 8 \
 
 ## RTL-first 综合探索
 
-日常以一次 Normal 综合和 OpenSTA 为基线，默认 ASAP7 6T RVT TT，自动对满足条件的共享使能组推断 ICG。优先从关键路径和单元计数定位 RTL 瓶颈。修改 RTL 前后，用 `scripts/rtl_compare.py` 锁定同一策略、Liberty 和 SDC。确有 PPA 瓶颈时，用 `sweep.py --profile focused` 或 `explore`，分别最多运行 4 或 8 个候选（含基线）。默认工具参数不追加 ABC cell sizing。
+日常以一次 Normal 综合和 OpenSTA 为基线，默认 ASAP7 6T RVT TT，自动对满足条件的共享使能组推断 ICG。优先从关键路径和单元计数定位 RTL 瓶颈。修改 RTL 前后，用 `scripts/rtl_compare.py --profile explore` 固定同一评估环境、搜索规则和预算，让两版独立探索并比较各自 Pareto、最佳面积、最佳时序及有活动证据的最低功耗。保留 Normal 同策略基线。Focused 和 Explore 分别最多运行 4 或 8 个候选（含基线）；未达标仍报告有效 Pareto 和 Best Effort。Explore 优先对可定位的关键路径算术单元试验局部 Prefix 或 Booth；默认不追加 ABC cell sizing。
 
 Sweep 始终复用同一份 RTL，按有效 PPA 均衡取舍。RTL 源码变更后，独立使用 `scripts/equivalence.py --gold original.v --revised revised.v` 或 RTL miter。算术策略仍可按需单独试验。见 [架构探索](references/exploration.md)。

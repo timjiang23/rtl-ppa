@@ -24,11 +24,13 @@ bench="$skill/assets/p0-bench"
 python3 "$skill/scripts/sweep.py" --profile focused \
   --top prefix_odd --min-setup-slack 980 --area-budget 6.7 --delay-ps 800 \
   --sdc "$bench/virtual.sdc" --out build/prefix-sweep "$bench/datapath.v"
-python3 "$skill/scripts/rtl_compare.py" --top prefix_odd \
+python3 "$skill/scripts/rtl_compare.py" --profile explore --delay-ps 800 --top prefix_odd \
   --original "$bench/datapath.v" --revised "$bench/revised.v" \
   --sdc "$bench/virtual.sdc" --out build/rtl-comparison
 ```
 
-综合策略候选共享同一份 RTL。RTL 前后对比锁定相同策略和库，等价验证按需独立运行。开发回归包括带使能寄存器的 ICG 检查和门级仿真。
+每版 RTL 用同一评估环境和搜索预算独立探索，保留固定基线差值，同时比较 Pareto、最佳面积、最佳时序和有活动证据的最低功耗。等价验证按需针对修改后的 RTL 独立运行。
 
 [运行细节](.agents/skills/rtl-ppa/references/exploration.md) · [ORFS 对照](ORFS-BENCHMARK.md) · [RTL-first 实测](RTL-FIRST-BENCHMARK.md)
+
+[GPU RTL 前沿基准](FRONTIER-BENCHMARK.md)

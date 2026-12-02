@@ -3,14 +3,19 @@ import json
 import re
 
 
+def liberty_match(*dirs):
+    paths = [directory / "liberty-audit.json" for directory in dirs]
+    if not all(path.is_file() for path in paths):
+        return False
+    audits = [json.loads(path.read_text()) for path in paths]
+    return (all(not audit[key] for audit in audits
+                for key in ("unit_conflicts", "missing_units"))
+            and all(not set(audit["corner_conflicts"]) - {"nom_temperature"} for audit in audits)
+            and len({tuple(lib["effective_sha256"] for lib in audit["libraries"])
+                     for audit in audits}) == 1)
+
+
 def collect(synth, sta):
-    audits = [synth / "liberty-audit.json", sta / "liberty-audit.json"]
-    audit_ok = False
-    if all(path.is_file() for path in audits):
-        synthesis, timing_audit = (json.loads(path.read_text()) for path in audits)
-        audit_ok = (not synthesis["unit_conflicts"] and not timing_audit["unit_conflicts"]
-                    and [lib["effective_sha256"] for lib in synthesis["libraries"]]
-                    == [lib["effective_sha256"] for lib in timing_audit["libraries"]])
     mapping = json.loads((synth / "mapping.json").read_text())
     area_text = (synth / "area.rpt").read_text()
     number = r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
@@ -25,15 +30,13 @@ def collect(synth, sta):
     time_unit = re.search(r"(?m)^\s*time\s+(\S+)\s*$", timing)
     cap_unit = re.search(r"(?m)^\s*capacitance\s+(\S+)\s*$", timing)
     sections = timing.split("=== min timing ===")
-    complete = ("Startpoint:" in sections[0] and len(sections) == 2
-                and "Startpoint:" in sections[1]
-                and not re.search(r"unconstrained endpoint|missing set_(?:input|output)_delay|registers with no clock",
-                                  timing, re.I))
+    complete = ("RTL_PPA_FLOW_CHECK_SETUP 1" in timing.splitlines()
+                and "Startpoint:" in sections[0] and len(sections) == 2 and "Startpoint:" in sections[1])
     sequential = sum(value for name, value in known.items() if name.startswith(("DFF", "ICG", "LATCH")))
     return {
         "area": float(area[1]) if full_area else None,
         "area_complete": full_area,
-        "liberty_audit_ok": audit_ok,
+        "liberty_audit_ok": liberty_match(synth, sta),
         "missing_positive_area_cells": sorted(set(mapping["cell_counts"]) - set(known)),
         "sequential_area_asap7_rounded": sequential if full_area else None,
         "combinational_area_asap7_rounded": sum(known.values()) - sequential if full_area else None,

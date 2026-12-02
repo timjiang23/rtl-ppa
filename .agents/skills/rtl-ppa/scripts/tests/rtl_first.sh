@@ -39,7 +39,7 @@ for profile, upper in (("normal", 1), ("focused-stop", 1), ("focused", 4), ("exp
     if profile == "focused":
         assert len(rows) == 4 and "han-carlson-6" in {row["candidate"] for row in rows}
     if profile == "explore":
-        assert {"booth-6", "native-fa-ha-6"} <= {row["candidate"] for row in rows}
+        assert {"local-booth-6", "native-fa-ha-6"} <= {row["candidate"] for row in rows}
 comparison = json.loads((out / "compare" / "rtl-comparison.json").read_text())
 assert comparison["status"] == "COMPLETE" and comparison["delta_revised_minus_original"]
 assert comparison["configuration"]["policy"] == {"clockgate_min_ff": 4, "abc_sizing": False}

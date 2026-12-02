@@ -12,24 +12,11 @@ import time
 
 from asap7 import TRACKS, VTS, VT_TAGS, install_asap7, tt_libs
 from flow import input_file, module_name, positive_int, nonnegative_float
-from metrics import collect
-from candidates import LIMITS, choose
+from metrics import collect, liberty_match
+from candidates import LIMITS, RULESET, choose
 
 
-def timing_cost(row):
-    return row["area"], -row["worst_slack_max"], -row["worst_slack_min"]
-
-
-def dominates(a, b):
-    left, right = timing_cost(a), timing_cost(b)
-    return all(x <= y for x, y in zip(left, right)) and left != right
-
-
-def has_timing_metrics(row):
-    return (row["status"] == "COMPLETE" and row.get("area") is not None
-            and row.get("coverage_percent") == 100 and row.get("liberty_audit_ok") and row.get("time_unit")
-            and row.get("capacitance_unit")
-            and "worst_slack_max" in row and "worst_slack_min" in row)
+from frontier import has_timing_metrics, rank
 
 
 def meets_targets(row, args):
@@ -65,6 +52,8 @@ def main():
                         help="focused hold slack target in OpenSTA report units")
     parser.add_argument("--activity-manifest", type=input_file,
                         help="JSON declaring a common workload/window and per-candidate gate activity")
+    parser.add_argument("--min-activity-percent", type=nonnegative_float, default=80,
+                        help="minimum OpenSTA pin activity coverage for power ranking")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("sources", type=input_file, nargs="+")
     args = parser.parse_args()
@@ -75,9 +64,15 @@ def main():
         parser.error("with --abc-load-ff, provide --delay-ps to enable the speed alternative")
     args.min_setup_slack = args.min_setup_slack or 0
     args.min_hold_slack = args.min_hold_slack or 0
-    activity = json.loads(args.activity_manifest.read_text()) if args.activity_manifest else None
-    if activity and not all(activity.get(key) for key in ("workload", "window", "candidates")):
-        parser.error("activity manifest needs workload, window and candidates")
+    try:
+        activity = json.loads(args.activity_manifest.read_text()) if args.activity_manifest else None
+    except (OSError, ValueError) as error:
+        parser.error(f"invalid activity manifest: {error}")
+    if not 0 < args.min_activity_percent <= 100:
+        parser.error("--min-activity-percent must be greater than 0 and at most 100")
+    if args.activity_manifest and (not isinstance(activity, dict) or not activity.get("workload")
+                                   or not activity.get("window") or not isinstance(activity.get("candidates"), dict)):
+        parser.error("activity manifest needs workload, window and a candidates object")
     out = args.out.resolve()
     if args.primary_vt and args.primary_vt not in (args.vt or ["RVT"]):
         parser.error("--primary-vt must be in the selected libraries")
@@ -109,9 +104,13 @@ def main():
     common = ["--top", args.top, "--timeout", str(args.timeout)]
     for lib in libs:
         common.extend(("--lib", lib))
+    inputs = (*args.sources, args.sdc, *libs)
+    input_hashes = fingerprint(*inputs)
     sta_cache = {}
     plan = [("baseline", [], "fixed baseline")]
     for name, options, reason in plan:
+        if fingerprint(*inputs) != input_hashes:
+            parser.error("RTL, SDC or Liberty changed during candidate evaluation")
         group = f"{name}-{track}"
         folder = (out / ("baseline" if name == "baseline" else "candidates")) / group
         folder.mkdir(parents=True)
@@ -133,8 +132,11 @@ def main():
                                         *flags, *options, *args.sources])
         if status != "COMPLETE":
             row["status"] = f"SYNTH_{status}"
+        elif name == "arith-tree" and not json.loads((synth / "arithmetic.json").read_text())["arith_tree_rewrites"]:
+            row["status"] = "STRATEGY_NOT_APPLIED"
         else:
             same_netlist = fingerprint(synth / "mapped.v")
+            row["netlist_sha256"] = same_netlist[0]
             previous = sta_cache.get(same_netlist)
             if previous:
                 sta_source, original = previous
@@ -162,10 +164,12 @@ def main():
                         slack = row.get(f"worst_slack_{mode}")
                         row[f"{label}_met"] = slack >= 0 if slack is not None else None
                 entry = activity["candidates"].get(group) if activity and has_timing_metrics(row) else None
-                if entry:
-                    kind = entry.get("format")
+                if entry is not None:
+                    kind = entry.get("format") if isinstance(entry, dict) else None
                     if kind not in ("vcd", "saif") or not entry.get("scope") or not entry.get("path"):
                         row["power_status"] = "INVALID_ACTIVITY"
+                    elif entry.get("netlist_sha256") != same_netlist[0]:
+                        row["power_status"] = "ACTIVITY_NETLIST_MISMATCH"
                     else:
                         trace = args.activity_manifest.parent / entry["path"]
                         power = folder / "power"
@@ -174,11 +178,18 @@ def main():
                                          trace, "--scope", entry["scope"]])
                         row["power_status"] = result
                         if result == "COMPLETE":
-                            values = re.search(r"(?m)^Total\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+"
-                                               r"([-+\d.eE]+)\s+([-+\d.eE]+)", (power / "power.rpt").read_text())
-                            if values:
-                                row["power"] = dict(zip(("internal", "switching", "leakage", "total"),
-                                                        map(float, values.groups())))
+                            coverage = json.loads((power / "activity.json").read_text())
+                            row["activity"] = coverage
+                            if not liberty_match(synth, sta_source, power):
+                                row["power_status"] = "LIBERTY_AUDIT_FAILED"
+                            elif (coverage["coverage_percent"] or 0) < args.min_activity_percent:
+                                row["power_status"] = "INSUFFICIENT_ACTIVITY"
+                            else:
+                                values = re.search(r"(?m)^Total\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+"
+                                                   r"([-+\d.eE]+)\s+([-+\d.eE]+)", (power / "power.rpt").read_text())
+                                if values:
+                                    row["power"] = dict(zip(("internal", "switching", "leakage", "total"),
+                                                            map(float, values.groups())))
         row["runtime_s"] = round(time.monotonic() - start, 3)
         if has_timing_metrics(row):
             row["targets_met"] = meets_targets(row, args)
@@ -193,55 +204,37 @@ def main():
                 objective = ("timing" if row["worst_slack_max"] < args.min_setup_slack
                              or row["worst_slack_min"] < args.min_hold_slack else "area")
                 try:
-                    signal, candidates = choose(synth / "coarse.json", args.top, row, args.profile,
-                                                objective, args.delay_ps, args.abc_load_ff is not None,
-                                                args.critical_signal)
+                    path, candidates = choose(synth, sta, args.top, args.profile, objective,
+                                              args.delay_ps, args.abc_load_ff is not None, args.critical_signal)
                 except ValueError as error:
                     parser.error(str(error))
-                row["critical_signal"] = signal
+                row["critical_operator_path"] = path
                 row["exploration_decision"] = "TRY_CANDIDATES" if candidates else "NO_APPLICABLE_STRATEGIES"
                 plan.extend(candidates)
         rows.append(row)
 
-    valid = [r for r in rows if has_timing_metrics(r) and (not focused or r["targets_met"])]
-    group = valid
-    units = {(r["time_unit"], r["capacitance_unit"]) for r in group}
-    if len(units) != 1 or any(None in pair for pair in units):
-        group = []
-    feasible = [r for r in group if min(r["worst_slack_max"], r["worst_slack_min"]) >= 0]
-    budget = [r for r in group if args.area_budget is not None and r["area"] <= args.area_budget]
-    powered = [r for r in group if r["power"] is not None]
-    def power_dominates(a, b):
-        a_cost = (*timing_cost(a), a["power"]["total"])
-        b_cost = (*timing_cost(b), b["power"]["total"])
-        return all(x <= y for x, y in zip(a_cost, b_cost)) and a_cost != b_cost
-    power_feasible = [r for r in feasible if r["power"] is not None]
-    front = {
-        **({"focused_recommendation": min(group, key=timing_cost)["candidate"] if group else None}
-           if focused else {}),
-        "front": [r["candidate"] for r in group if not any(dominates(other, r) for other in group)],
-        "min_area_timing_met": min(feasible, key=lambda r: r["area"])["candidate"] if feasible else None,
-        "max_setup_slack_within_budget": max(budget, key=lambda r: r["worst_slack_max"])["candidate"] if budget else None,
-        "power_front": [r["candidate"] for r in powered
-                        if not any(power_dominates(other, r) for other in powered)],
-        "min_power_timing_met": (min(power_feasible, key=lambda r: r["power"]["total"])["candidate"]
-                                 if power_feasible else None),
-    }
+    if fingerprint(*inputs) != input_hashes:
+        parser.error("RTL, SDC or Liberty changed during candidate evaluation")
+    front = rank(rows, args)
     (out / "summary.json").write_text(json.dumps(rows, indent=2) + "\n")
     (out / "pareto.json").write_text(json.dumps({track: front}, indent=2) + "\n")
     fields = ["candidate", "status", "area", "worst_slack_max", "worst_slack_min", "runtime_s",
               "setup_met", "hold_met", "sta_reused_from"]
     fields += ["targets_met", "exploration_decision", "candidate_reason"]
     (out / "targets.json").write_text(json.dumps({
-        "profile": args.profile, "candidate_limit": LIMITS[args.profile],
+        "profile": args.profile, "candidate_limit": LIMITS[args.profile], "ruleset": RULESET,
         "min_setup_slack": args.min_setup_slack, "min_hold_slack": args.min_hold_slack,
-        "area_budget": args.area_budget,
+        "area_budget": args.area_budget, "delay_ps": args.delay_ps,
+        "min_activity_percent": args.min_activity_percent,
     }, indent=2) + "\n")
     with (out / "summary.csv").open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
-    lines = ["# ASAP7 sweep", "", "| " + " | ".join(fields) + " |", "| " + " | ".join("---" for _ in fields) + " |"]
+    lines = ["# ASAP7 sweep", ""]
+    for label in ("best_area", "best_timing", "best_power", "best_effort"):
+        lines.append(f"- {label} — {front[label] or 'N/A'}")
+    lines.extend(("", "| " + " | ".join(fields) + " |", "| " + " | ".join("---" for _ in fields) + " |"))
     lines.extend("| " + " | ".join(str(row.get(field, "N/A")) for field in fields) + " |" for row in rows)
     (out / "summary.md").write_text("\n".join(lines) + "\n")
     print(out / "summary.json")
