@@ -1,36 +1,14 @@
-# rtl-ppa
+# rtl-orfs
 
-在 Codex 中用 `$rtl-ppa` 做 RTL 仿真、形式验证、ASIC 综合、静态时序和功耗分析。
+在 Codex 中用 `$rtl-orfs` 做 SystemVerilog 严格 lint、ASIC RTL 综合、综合后时序与面积评估，以及基于 VCD/SAIF 的功耗估算和独立的功能等价检查。
 
-在 Codex 中打开本公开仓库，或把完整的 `.agents/skills/rtl-ppa/` 目录放进目标 RTL 仓库的 `.agents/skills/`。保留脚本、参考资料和资源。已有独立检出时，用 `git pull --ff-only` 更新。
+## 使用
 
-Debian 13 x86-64 的完整检出包含 Icarus、Yosys/ABC、OpenSTA 和离线 PDK。安装时从检出目录读取并校验本地安装包。
+1. 在 Codex 中打开本仓库，或把完整的 [`.agents/skills/rtl-orfs/`](.agents/skills/rtl-orfs/) 复制到目标 RTL 仓库的 `.agents/skills/` 下，保留 `references/`。
+2. 在目标项目中调用 `$rtl-orfs`，提供顶层、RTL 文件列表和时钟约束。优先用项目已有工具、库和入口；没有指定工艺时，新 ASAP7 基线用 **7.5T RVT TT**。
+3. 默认只做到综合，不跑布局布线。使用 ORFS 时需要项目环境已配置 ORFS 及相应工具和工艺库，本仓库不打包这些依赖。
 
-```bash
-flow="$PWD/.agents/skills/rtl-ppa/scripts/flow.py"
-python3 "$flow" toolchain --out "$PWD/build/rtl-ppa-tools"
-source "$PWD/build/rtl-ppa-tools/activate.sh"
-```
+- [技能入口与运行命令](.agents/skills/rtl-orfs/SKILL.md)
+- [可选：本地 DC 反馈校准](.agents/skills/rtl-orfs/references/dc-correlation.md)。有本地结果时，按流水级对照时序与面积，校准候选排序；最终以本地 DC 实测为准。工艺库和受限报告留在本地。
 
-[技能说明和运行命令](.agents/skills/rtl-ppa/SKILL.md)
-
-## RTL-first 综合
-
-日常运行 Normal，只用 ASAP7 6T RVT TT 的基线。仅在存在可量化的面积或时序瓶颈时使用 Focused 或 Explore。两者分别最多运行 4 个和 8 个候选，包含基线；每次固定一个 track。
-
-```bash
-skill=.agents/skills/rtl-ppa
-bench="$skill/assets/p0-bench"
-python3 "$skill/scripts/sweep.py" --profile focused \
-  --top prefix_odd --min-setup-slack 980 --area-budget 6.7 --delay-ps 800 \
-  --sdc "$bench/virtual.sdc" --out build/prefix-sweep "$bench/datapath.v"
-python3 "$skill/scripts/rtl_compare.py" --profile explore --delay-ps 800 --top prefix_odd \
-  --original "$bench/datapath.v" --revised "$bench/revised.v" \
-  --sdc "$bench/virtual.sdc" --out build/rtl-comparison
-```
-
-每版 RTL 用同一评估环境和搜索预算独立探索，保留固定基线差值，同时比较 Pareto、最佳面积、最佳时序和有活动证据的最低功耗。等价验证按需针对修改后的 RTL 独立运行。
-
-[运行细节](.agents/skills/rtl-ppa/references/exploration.md) · [ORFS 对照](ORFS-BENCHMARK.md) · [RTL-first 实测](RTL-FIRST-BENCHMARK.md)
-
-[GPU RTL 前沿基准](FRONTIER-BENCHMARK.md)
+旧 `rtl-ppa` 流程及其基准保留在 [切换前的版本](https://github.com/timjiang23/rtl-ppa/tree/3e06b29bdfae00eba5072fe7e9744910e1076943)，不代表当前 `rtl-orfs` 的结果。
