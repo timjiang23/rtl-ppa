@@ -1,8 +1,0 @@
-{
-  "version": "3.2.0",
-  "revision": "9d378b5c1b5e3eeb3b23623a00640685eb903819",
-  "platform": "Debian 13 x86-64",
-  "archive_sha256": "23baac7c1be7c4a5a6a9a293f6655650e9482968a20e1c4fbcd4be3857645deb",
-  "executable_sha256": "ce63b59e4d0e947ce929018505f5b51973c8f8b7b2a03de15534ebfbd42c8278",
-  "source_sha256": "884f39e2676c09b27fccabb491f87b0073f7d1451d8232903ed69e35e47798ca"
-}
