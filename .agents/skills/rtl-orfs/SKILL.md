@@ -24,7 +24,7 @@ description: 使用项目流程或 OpenROAD Flow Scripts（ORFS）完成 SystemV
 
 ## 可选：本地 DC 校准
 
-有本地 DC 反馈或明确要求对照目标工艺时，先读 [dc-correlation](references/dc-correlation.md)，用匹配的 A/B 数据逐级归因、预估 DC 收益并重排候选。缺少配对证据时标为未校准；不要修改 ORFS 原始结果或把预测当作本地验收。没有 DC 反馈且未要求校准时，照常执行 ORFS。
+有本地 DC 反馈或明确要求对照目标工艺时，先读 [dc-correlation](references/dc-correlation.md)。每次回传先追加到项目私有反馈记录；新任务或下一轮选候选前先读取并引用相关记录，用匹配的 A/B 数据逐级归因、预估 DC 收益并重排候选。只跑云端代理与本地目标库两侧，不加跑 DC + ASAP7。缺少配对证据时标为未校准；不要修改 ORFS 原始结果或把预测当作本地验收。没有 DC 反馈且未要求校准时，照常执行 ORFS。
 
 ## 综合后平均功耗
 
