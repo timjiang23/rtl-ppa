@@ -10,5 +10,3 @@
 
 - [技能入口与运行命令](.agents/skills/rtl-orfs/SKILL.md)
 - [可选：本地 DC 反馈校准](.agents/skills/rtl-orfs/references/dc-correlation.md)。每次回传先追加到项目私有反馈记录，下一轮选候选前先读记录，按流水级对照时序与面积并校准排序。只比较云端 ORFS 与本地 DC 目标库，不加跑 DC + ASAP7；交付以本地 DC 实测为准。工艺库和受限报告留在本地。
-
-旧 `rtl-ppa` 流程及其基准保留在 [切换前的版本](https://github.com/timjiang23/rtl-ppa/tree/3e06b29bdfae00eba5072fe7e9744910e1076943)，不代表当前 `rtl-orfs` 的结果。
